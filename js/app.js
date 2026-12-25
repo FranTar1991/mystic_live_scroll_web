@@ -1,10 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=23";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=23";
-import { EulerTikTokClient } from "./eulerClient.js?v=23";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=23";
-import { AudioController } from "./audio.js?v=23";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=23";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=23";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=24";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=24";
+import { EulerTikTokClient } from "./eulerClient.js?v=24";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=24";
+import { AudioController } from "./audio.js?v=24";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=24";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=24";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -33,6 +33,7 @@ class MysticStandardWebApp {
     this.likesCountEl = document.getElementById("likes-count");
     this.commentsCountEl = document.getElementById("comments-count");
 
+    this.paperDeskEl = document.getElementById("paper-desk");
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
     this.paperCtx = this.paperCanvas.getContext("2d");
@@ -777,10 +778,10 @@ class MysticStandardWebApp {
      PARCHMENT CANVAS, PAGE FLIP & FULL-SCALE ARTIST HAND
      ========================================================= */
   _resizeCanvas() {
-    const rect = this.paperSheetEl.getBoundingClientRect();
+    // Always measure stationary #paper-desk (never #paper-sheet which slides off-screen during paper swap!)
+    const rect = this.paperDeskEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    // Cache layout rects so per-frame hand positioning NEVER triggers synchronous reflow on iPhone
     this.cachedStageRect = this.stageEl.getBoundingClientRect();
     this.cachedCanvasRect = rect;
 
@@ -972,6 +973,9 @@ class MysticStandardWebApp {
         this.isBusyStartingJob = false;
         return;
       }
+
+      // Ensure cached layout rects are always fresh & stationary before drawing begins
+      this._resizeCanvas();
 
       // Visual flash/shake only for bigger gift tiers & Top #1-#3 (gift explosion/callout sounds muted for now)
       if (isTop3Reward) {
