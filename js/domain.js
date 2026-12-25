@@ -16,18 +16,22 @@ export const GIFT_TIERS = {
     minCoins: 0,
     color: "#64748b",
     frameStroke: "#3b2f22",
+    ringGlow: "#22e5ff",
+    sigColor: "#292524",
     isGift: false,
-    revealMs: 4200
+    revealMs: 1800
   },
   small: {
     key: "small",
     label: "Fans",
     priority: 1,
     minCoins: 1,
-    color: "#22d3ee",
+    color: "#00f5d4",
     frameStroke: "#0891b2",
+    ringGlow: "#00f5d4",
+    sigColor: "#4a2518",
     isGift: true,
-    revealMs: 5200
+    revealMs: 1900
   },
   medium: {
     key: "medium",
@@ -36,8 +40,10 @@ export const GIFT_TIERS = {
     minCoins: 11,
     color: "#ff1e56",
     frameStroke: "#e11d48",
+    ringGlow: "#ff1e56",
+    sigColor: "#8c3412",
     isGift: true,
-    revealMs: 6000
+    revealMs: 2400
   },
   big: {
     key: "big",
@@ -46,8 +52,10 @@ export const GIFT_TIERS = {
     minCoins: 31,
     color: "#d946ef",
     frameStroke: "#9333ea",
+    ringGlow: "#d946ef",
+    sigColor: "#8a5600",
     isGift: true,
-    revealMs: 6800
+    revealMs: 2400
   },
   superBig: {
     key: "superBig",
@@ -56,14 +64,16 @@ export const GIFT_TIERS = {
     minCoins: 100,
     color: "#fde047",
     frameStroke: "#b45309",
+    ringGlow: "#fde047",
+    sigColor: "#b45309",
     isGift: true,
-    revealMs: 7800
+    revealMs: 2400
   }
 };
 
 export const NORMAL_PODIUM_TTL_MS = 180000; // 3 minutes
 export const SUPER_BIG_PODIUM_TTL_MS = 300000; // 5 minutes
-export const DEFAULT_ROUND_SECONDS = 600; // 10:00 round timer
+export const DEFAULT_ROUND_SECONDS = 180; // 03:00 round timer (matches desktop RankingRules.leaderboardResetMs)
 
 export function classifyGiftCoins(coins) {
   const value = Math.max(0, Number(coins) || 0);

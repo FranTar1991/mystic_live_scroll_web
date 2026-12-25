@@ -1,8 +1,8 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=4";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=4";
-import { EulerTikTokClient } from "./eulerClient.js?v=4";
-import { preparePortraitCanvas } from "./sketchProcessor.js?v=4";
-import { AudioController } from "./audio.js?v=4";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=5";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=5";
+import { EulerTikTokClient } from "./eulerClient.js?v=5";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=5";
+import { AudioController } from "./audio.js?v=5";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -654,29 +654,40 @@ class MysticStandardWebApp {
         return;
       }
 
-      const portraitCanvas = await preparePortraitCanvas({
+      const processed = await preparePortraitSketch({
         avatarUrl: job.avatarUrl,
         avatarUrls: job.avatarUrls,
         username: job.username,
         isColor: isGift,
-        size: isGift ? 360 : 240
+        size: isGift ? 380 : 280
       });
 
       const revealCanvas = document.createElement("canvas");
-      revealCanvas.width = portraitCanvas.width;
-      revealCanvas.height = portraitCanvas.height;
+      revealCanvas.width = processed.width;
+      revealCanvas.height = processed.height;
+
+      const hasLineArtStage = isGift && Boolean(processed.lineArtCanvas);
+      const hasRingStage = isGift && job.tier.key !== "small";
 
       this.activeDraw = {
         job,
         isGift,
         placement,
-        portraitCanvas,
+        processed,
         revealCanvas,
         revealCtx: revealCanvas.getContext("2d"),
-        progress: 0,
-        lastBrushProgress: 0,
-        durationMs: job.tier.revealMs,
-        signatureProgress: 0
+        phase: hasLineArtStage ? "lineArt" : "shading",
+        phaseElapsedMs: 0,
+        lastPhaseProgress: 0,
+        lineArtDurationMs: hasLineArtStage ? 1050 : 0,
+        shadingDurationMs: job.tier.revealMs,
+        ringDurationMs: hasRingStage ? 460 : 0,
+        signatureDurationMs: 780,
+        hasLineArtStage,
+        hasRingStage,
+        frameProgress: 0,
+        signatureProgress: 0,
+        handTiltDeg: 0
       };
     } finally {
       this.isBusyStartingJob = false;
@@ -687,78 +698,134 @@ class MysticStandardWebApp {
     const draw = this.activeDraw;
     if (!draw) return;
 
-    draw.progress = Math.min(1, draw.progress + dtMs / draw.durationMs);
-
     const { width: sheetW, height: sheetH } = this._getCanvasLogicalSize();
     const box = this._slotToPixels(draw.placement, sheetW, sheetH);
+    const pw = draw.processed.width;
+    const ph = draw.processed.height;
+    const rCtx = draw.revealCtx;
+
+    draw.phaseElapsedMs += dtMs;
 
     let tipX = box.x + box.w * 0.5;
     let tipY = box.y + box.h * 0.5;
+    let tiltDeg = 0;
 
-    if (draw.progress < 0.82) {
+    if (draw.phase === "lineArt") {
       this.audio.startDrawingLoop("sketch");
-      const portraitT = draw.progress / 0.82;
-      const prevT = draw.lastBrushProgress;
-
-      const steps = 10;
-      const rCtx = draw.revealCtx;
-      const src = draw.portraitCanvas;
-      const pw = src.width;
-      const ph = src.height;
-      const brushR = Math.max(16, pw * (draw.isGift ? 0.13 : 0.16));
+      const p = Math.min(1, draw.phaseElapsedMs / Math.max(160, draw.lineArtDurationMs));
+      const prevP = draw.lastPhaseProgress;
+      const steps = 6;
 
       for (let s = 1; s <= steps; s++) {
-        const u = prevT + ((portraitT - prevT) * s) / steps;
-        const pt = serpentinePoint(u);
-        const sx = pt.x * pw;
-        const sy = pt.y * ph;
+        const u = prevP + ((p - prevP) * s) / steps;
+        const basePt = sampleAnchorPath(draw.processed.anchors, u);
+        const flick = u * 38.0;
+        const sxNorm = Math.max(0.06, Math.min(0.94, basePt.x + Math.cos(flick) * 0.032));
+        const syNorm = Math.max(0.06, Math.min(0.94, basePt.y + Math.sin(flick * 1.35) * 0.026));
+        const brushR = ((28 + (1 - u) * 14) / 380) * pw;
 
-        rCtx.save();
-        rCtx.beginPath();
-        rCtx.arc(sx, sy, brushR, 0, Math.PI * 2);
-        rCtx.clip();
-        rCtx.drawImage(src, 0, 0);
-        rCtx.restore();
+        stampBrushCircle(rCtx, draw.processed.lineArtCanvas, sxNorm * pw, syNorm * ph, brushR);
 
         if (s === steps) {
-          tipX = box.x + pt.x * box.w;
-          tipY = box.y + pt.y * box.h;
+          tipX = box.x + sxNorm * box.w;
+          tipY = box.y + syNorm * box.h;
+          tiltDeg = Math.sin(flick * 0.55) * 4.0;
         }
       }
-      draw.lastBrushProgress = portraitT;
-    } else {
-      if (draw.lastBrushProgress < 1) {
-        draw.revealCtx.drawImage(draw.portraitCanvas, 0, 0);
-        draw.lastBrushProgress = 1;
+
+      draw.lastPhaseProgress = p;
+      if (p >= 1) {
+        draw.phase = "shading";
+        draw.phaseElapsedMs = 0;
+        draw.lastPhaseProgress = 0;
+      }
+    } else if (draw.phase === "shading") {
+      this.audio.startDrawingLoop("sketch");
+      const p = Math.min(1, draw.phaseElapsedMs / Math.max(240, draw.shadingDurationMs));
+      const prevP = draw.lastPhaseProgress;
+      const steps = 7;
+
+      for (let s = 1; s <= steps; s++) {
+        const u = prevP + ((p - prevP) * s) / steps;
+        const anchorP = draw.hasLineArtStage ? 1 - u : u;
+        const basePt = sampleAnchorPath(draw.processed.anchors, anchorP);
+        const flick = u * 44.0;
+        const amp = (1 - u * 0.35) * 0.044;
+        const sxNorm = Math.max(0.06, Math.min(0.94, basePt.x + Math.cos(flick) * amp));
+        const syNorm = Math.max(0.06, Math.min(0.94, basePt.y + Math.sin(flick * 1.35) * amp * 0.85));
+        const brushR = ((40 + (1 - u) * 20) / 380) * pw;
+
+        stampBrushCircle(rCtx, draw.processed.sketchCanvas, sxNorm * pw, syNorm * ph, brushR);
+
+        if (s === steps) {
+          tipX = box.x + sxNorm * box.w;
+          tipY = box.y + syNorm * box.h;
+          tiltDeg = Math.sin(flick * 0.5) * 3.8;
+        }
       }
 
+      if (p > 0.84) {
+        const blendAlpha = Math.min(1, (p - 0.84) / 0.16);
+        rCtx.save();
+        rCtx.globalAlpha = blendAlpha;
+        rCtx.drawImage(draw.processed.sketchCanvas, 0, 0);
+        rCtx.restore();
+      }
+
+      draw.lastPhaseProgress = p;
+      if (p >= 1) {
+        rCtx.clearRect(0, 0, pw, ph);
+        rCtx.drawImage(draw.processed.sketchCanvas, 0, 0);
+        draw.phase = draw.hasRingStage ? "framing" : "writingName";
+        draw.phaseElapsedMs = 0;
+        draw.lastPhaseProgress = 0;
+      }
+    } else if (draw.phase === "framing") {
+      this.audio.startDrawingLoop("sketch");
+      const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.ringDurationMs));
+      const angle = -Math.PI * 0.5 + Math.PI * 2 * p;
+      const radius = 0.45;
+      draw.frameProgress = p;
+      tipX = box.x + (0.5 + Math.cos(angle) * radius) * box.w;
+      tipY = box.y + (0.5 + Math.sin(angle) * radius) * box.h;
+      tiltDeg = Math.cos(angle) * 4.0;
+
+      if (p >= 1) {
+        draw.frameProgress = 1;
+        draw.phase = "writingName";
+        draw.phaseElapsedMs = 0;
+      }
+    } else if (draw.phase === "writingName") {
       this.audio.startDrawingLoop("signature");
-      const sigT = Math.min(1, (draw.progress - 0.82) / 0.18);
-      draw.signatureProgress = sigT;
+      const p = Math.min(1, draw.phaseElapsedMs / Math.max(140, draw.signatureDurationMs));
+      draw.signatureProgress = p;
 
-      const sigW = box.w * 0.82;
+      const sigW = box.w * 0.80;
       const sigStartX = box.x + (box.w - sigW) * 0.5;
-      tipX = sigStartX + sigW * sigT;
-      tipY = box.sigY + Math.sin(sigT * Math.PI * 10) * 3.5;
+      tipX = sigStartX + sigW * p;
+      tipY = box.sigY + Math.sin(p * Math.PI * 9) * 3.0;
+      tiltDeg = Math.sin(p * 26.0) * 2.5;
+
+      if (p >= 1) {
+        this.completedSlots.push({
+          job: draw.job,
+          isGift: draw.isGift,
+          placement: draw.placement,
+          portraitCanvas: draw.processed.sketchCanvas,
+          hasRing: draw.hasRingStage
+        });
+        this.activeDraw = null;
+        this.audio.stopDrawingLoop();
+        this._hideArtistHand();
+        this._redrawSheet();
+        this.holdUntilMs = now + (draw.isGift ? 2800 : 480);
+        return;
+      }
     }
 
+    draw.handTiltDeg = tiltDeg;
     this._redrawSheet();
-    this._positionArtistHand(tipX, tipY);
-
-    if (draw.progress >= 1) {
-      this.completedSlots.push({
-        job: draw.job,
-        isGift: draw.isGift,
-        placement: draw.placement,
-        portraitCanvas: draw.portraitCanvas
-      });
-      this.activeDraw = null;
-      this.audio.stopDrawingLoop();
-      this._hideArtistHand();
-      this._redrawSheet();
-
-      this.holdUntilMs = now + (draw.isGift ? 2800 : 420);
-    }
+    this._positionArtistHand(tipX, tipY, tiltDeg);
   }
 
   _redrawSheet() {
@@ -768,7 +835,7 @@ class MysticStandardWebApp {
 
     for (const slot of this.completedSlots) {
       const box = this._slotToPixels(slot.placement, sheetW, sheetH);
-      this._drawPortraitSlot(ctx, slot.portraitCanvas, slot.job, slot.isGift, box, 1);
+      this._drawPortraitSlot(ctx, slot.portraitCanvas, slot.job, slot.isGift, box, 1, slot.hasRing ? 1 : 0);
     }
 
     if (this.activeDraw) {
@@ -779,44 +846,58 @@ class MysticStandardWebApp {
         this.activeDraw.job,
         this.activeDraw.isGift,
         box,
-        this.activeDraw.signatureProgress
+        this.activeDraw.signatureProgress,
+        this.activeDraw.frameProgress
       );
     }
   }
 
-  _drawPortraitSlot(ctx, sourceCanvas, job, isGift, box, signatureProgress) {
+  _drawPortraitSlot(ctx, sourceCanvas, job, isGift, box, signatureProgress, frameProgress = 0) {
     ctx.save();
 
-    const pad = isGift ? 6 : 3;
-    const radius = isGift ? 10 : 6;
-    if (isGift) {
-      ctx.fillStyle = "rgba(255, 250, 240, 0.88)";
-      roundRectPath(ctx, box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2, radius);
-      ctx.fill();
-      ctx.lineWidth = 2.4;
-      ctx.strokeStyle = job.tier.frameStroke;
-      ctx.stroke();
-    }
-
+    // 1. Subtle Gaussian soft border glow (matching PaperStageView.swift — no boxy border)
     ctx.save();
-    roundRectPath(ctx, box.x, box.y, box.w, box.h, Math.max(4, radius - 2));
-    ctx.clip();
+    ctx.strokeStyle = isGift ? hexToRgba(job.tier.ringGlow, 0.36) : "rgba(120, 100, 75, 0.20)";
+    ctx.lineWidth = isGift ? 6 : 3;
+    ctx.shadowColor = isGift ? job.tier.ringGlow : "rgba(120, 100, 75, 0.24)";
+    ctx.shadowBlur = isGift ? 10 : 5;
+    roundRectPath(ctx, box.x + box.w * 0.07, box.y + box.h * 0.07, box.w * 0.86, box.h * 0.86, box.w * 0.14);
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Portrait blended onto parchment paper with multiply blend mode (white dissolves into paper!)
+    ctx.save();
+    ctx.globalCompositeOperation = "multiply";
     ctx.drawImage(sourceCanvas, box.x, box.y, box.w, box.h);
     ctx.restore();
 
-    if (!isGift) {
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(59, 47, 34, 0.35)";
-      roundRectPath(ctx, box.x, box.y, box.w, box.h, 4);
+    // 3. Clockwise glowing circle frame for Estrella, Super VIP & Leyenda
+    if (isGift && job.tier.key !== "small" && frameProgress > 0) {
+      const cx = box.x + box.w * 0.5;
+      const cy = box.y + box.h * 0.5;
+      const rad = Math.min(box.w, box.h) * 0.455;
+      const startAngle = -Math.PI * 0.5;
+      const endAngle = startAngle + Math.PI * 2 * Math.min(1, frameProgress);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, startAngle, endAngle);
+      ctx.strokeStyle = job.tier.ringGlow;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      ctx.shadowColor = job.tier.ringGlow;
+      ctx.shadowBlur = 8;
       ctx.stroke();
+      ctx.restore();
     }
 
+    // 4. Tier pill above dedicated gift portrait
     if (isGift) {
       const pillText = `${job.tier.label.toUpperCase()} · ${job.coins} 🪙`;
       ctx.font = "800 11px Outfit, sans-serif";
       const tw = ctx.measureText(pillText).width + 18;
       const px = box.x + (box.w - tw) * 0.5;
-      const py = Math.max(42, box.y - 28);
+      const py = Math.max(44, box.y - 26);
       ctx.fillStyle = "rgba(18, 15, 34, 0.88)";
       roundRectPath(ctx, px, py, tw, 20, 999);
       ctx.fill();
@@ -829,10 +910,11 @@ class MysticStandardWebApp {
       ctx.fillText(pillText, box.x + box.w * 0.5, py + 10.5);
     }
 
+    // 5. Handwritten cursive signature (rotated -1.5deg, desktop ink colors, revealed left-to-right)
     if (signatureProgress > 0) {
-      const fontSize = isGift ? Math.max(18, Math.round(box.w * 0.13)) : Math.max(12, Math.round(box.w * 0.19));
+      const fontSize = isGift ? Math.max(20, Math.round(box.w * 0.14)) : Math.max(12, Math.round(box.w * 0.19));
       ctx.font = `700 ${fontSize}px "Caveat", cursive`;
-      ctx.fillStyle = isGift ? "#2c1810" : "#2e241b";
+      ctx.fillStyle = job.tier.sigColor || "#292524";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
@@ -841,9 +923,11 @@ class MysticStandardWebApp {
 
       ctx.save();
       ctx.beginPath();
-      ctx.rect(clipX, box.y + box.h, revealWidth, box.sigH + 16);
+      ctx.rect(clipX, box.y + box.h - 4, revealWidth, box.sigH + 20);
       ctx.clip();
-      ctx.fillText(job.username, box.x + box.w * 0.5, box.sigY, box.w * 1.08);
+      ctx.translate(box.x + box.w * 0.5, box.sigY);
+      ctx.rotate((-1.5 * Math.PI) / 180);
+      ctx.fillText(job.username, 0, 0, box.w * 1.08);
       ctx.restore();
     }
 
@@ -861,10 +945,10 @@ class MysticStandardWebApp {
   }
 
   /**
-   * Standard Mode full-scale Artist Hand (matches ArtistHandOverlayView: handW = 100% of stage width
-   * so the forearm extends naturally off the right side of the canvas while reaching across the paper).
+   * Standard Mode full-scale Artist Hand with tip-locked artistic wrist rotation
+   * (matches ArtistHandOverlayView in OverlayWindowView.swift).
    */
-  _positionArtistHand(canvasX, canvasY) {
+  _positionArtistHand(canvasX, canvasY, tiltDeg = 0) {
     const stageRect = this.stageEl.getBoundingClientRect();
     const canvasRect = this.paperCanvas.getBoundingClientRect();
     if (stageRect.width <= 0 || canvasRect.width <= 0) return;
@@ -884,7 +968,7 @@ class MysticStandardWebApp {
 
     this.artistHandImgEl.style.width = `${handW}px`;
     this.artistHandImgEl.style.opacity = "0.98";
-    this.artistHandImgEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    this.artistHandImgEl.style.transform = `translate3d(${left}px, ${top}px, 0) rotate(${tiltDeg.toFixed(2)}deg)`;
   }
 
   _hideArtistHand() {
@@ -989,18 +1073,21 @@ function formatCompactCount(num) {
   return String(n);
 }
 
-function serpentinePoint(u) {
-  const clamped = Math.max(0, Math.min(1, u));
-  const rows = 7;
-  const scaled = clamped * rows;
-  const row = Math.min(rows - 1, Math.floor(scaled));
-  const rowT = scaled - row;
-  const dirX = row % 2 === 0 ? rowT : 1 - rowT;
-  const y = (row + 0.5) / rows + Math.sin(rowT * Math.PI * 3) * 0.03;
-  return {
-    x: Math.max(0.04, Math.min(0.96, dirX)),
-    y: Math.max(0.04, Math.min(0.96, y))
-  };
+function stampBrushCircle(ctx, sourceCanvas, cx, cy, radius) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.drawImage(sourceCanvas, 0, 0);
+  ctx.restore();
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || "#ffffff").replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16) || 255;
+  const g = parseInt(clean.slice(2, 4), 16) || 255;
+  const b = parseInt(clean.slice(4, 6), 16) || 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function roundRectPath(ctx, x, y, w, h, r) {

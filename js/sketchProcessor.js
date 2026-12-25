@@ -1,9 +1,10 @@
 /**
- * Portrait Sketch & Color Processor (CORS-Free for TikTok CDN Avatars)
- * - Loads TikTok CDN avatars WITHOUT crossOrigin so the browser never blocks them
- * - Never calls getImageData() so tainted canvases work 100% smoothly in Safari & Chrome
- * - Applies crisp B&W charcoal graphite styling using canvas filter + saturation composite
- * - Only falls back to a stylized monogram if the viewer truly has no loadable avatar
+ * Desktop-Style Portrait Sketch & Color Processor (CORS-Free for TikTok CDN Avatars)
+ * - Matches PortraitSketchProcessor.swift:
+ *   - Soft feathered alpha edges so portraits blend organically onto parchment (no boxy border)
+ *   - Produces both `lineArtCanvas` (light graphite under-sketch for paid tiers) and `sketchCanvas`
+ *   - Builds a choreographed artistic anchor path starting from the face/eyes and flowing outward
+ * - Never calls getImageData() so TikTok CDN images work 100% cleanly on Safari & Chrome
  */
 
 function loadImageNoCors(url) {
@@ -31,16 +32,12 @@ function loadImageNoCors(url) {
 }
 
 /**
- * Prepares a square portrait offscreen canvas using the viewer's real TikTok profile picture:
- * - B&W charcoal pencil sketch for free viewers
- * - Warm studio color portrait for gifters
+ * Prepares desktop-matching portrait canvases:
+ * - `sketchCanvas`: Feathered B&W charcoal graphite sketch (viewers) or vibrant feathered color portrait (gifts)
+ * - `lineArtCanvas`: Light graphite under-sketch (used in Stage 1 for paid gift tiers)
+ * - `anchors`: Choreographed artistic stroke path starting in the eye/face region
  */
-export async function preparePortraitCanvas({ avatarUrl, avatarUrls = [], username, isColor, size = 280 }) {
-  const off = document.createElement("canvas");
-  off.width = size;
-  off.height = size;
-  const ctx = off.getContext("2d");
-
+export async function preparePortraitSketch({ avatarUrl, avatarUrls = [], username, isColor, size = 320 }) {
   const candidates = [];
   const seen = new Set();
   for (const url of [avatarUrl, ...(Array.isArray(avatarUrls) ? avatarUrls : [])]) {
@@ -60,110 +57,224 @@ export async function preparePortraitCanvas({ avatarUrl, avatarUrls = [], userna
     }
   }
 
+  const sketchCanvas = document.createElement("canvas");
+  sketchCanvas.width = size;
+  sketchCanvas.height = size;
+  const sCtx = sketchCanvas.getContext("2d");
+
+  let lineArtCanvas = null;
+
   if (sourceImg) {
     if (!isColor) {
-      drawCharcoalSketch(ctx, sourceImg, size);
+      drawCharcoalSketch(sCtx, sourceImg, size);
     } else {
-      drawWarmColorPortrait(ctx, sourceImg, size);
+      drawVibrantColorPortrait(sCtx, sourceImg, size);
+      // Stage 1 graphite line-art under-sketch for paid gift tiers
+      lineArtCanvas = document.createElement("canvas");
+      lineArtCanvas.width = size;
+      lineArtCanvas.height = size;
+      drawLightLineArt(lineArtCanvas.getContext("2d"), sourceImg, size);
+      applyFeatheredEdgeMask(lineArtCanvas.getContext("2d"), size);
     }
   } else {
-    drawStylizedMonogramPortrait(ctx, username, size, isColor);
+    drawStylizedBustFallback(sCtx, username, size, isColor);
   }
 
-  // Soft edge vignette so portrait blends naturally onto parchment paper
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.5,
-    size * 0.34,
-    size * 0.5,
-    size * 0.5,
-    size * 0.52
-  );
-  grad.addColorStop(0, "rgba(0,0,0,0)");
-  grad.addColorStop(1, isColor ? "rgba(38,24,12,0.20)" : "rgba(56,42,26,0.26)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Apply desktop-style soft feathered vignette alpha mask so edges dissolve into parchment paper
+  applyFeatheredEdgeMask(sCtx, size);
 
-  return off;
+  const anchors = buildArtisticPortraitAnchors(username || "viewer");
+
+  return {
+    sketchCanvas,
+    lineArtCanvas,
+    anchors,
+    width: size,
+    height: size
+  };
 }
 
 function drawCoverSquare(ctx, img, size) {
   const iw = img.naturalWidth || img.width;
   const ih = img.naturalHeight || img.height;
-  const side = Math.min(iw, ih);
-  const sx = (iw - side) * 0.5;
-  const sy = (ih - side) * 0.5;
-  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+  const imgRatio = iw / Math.max(1, ih);
+  let drawW = size;
+  let drawH = size;
+  let offX = 0;
+  let offY = 0;
+
+  if (imgRatio > 1) {
+    drawW = size * imgRatio;
+    offX = -(drawW - size) * 0.5;
+  } else {
+    drawH = size / Math.max(0.01, imgRatio);
+    // Slight headroom bias matching desktop PortraitSketchProcessor.swift
+    const headroom = imgRatio < 0.92 ? 0.28 : 0.5;
+    offY = -(drawH - size) * headroom;
+  }
+  ctx.drawImage(img, offX, offY, drawW, drawH);
 }
 
 /**
- * Tainted-canvas-safe B&W charcoal graphite sketch (zero getImageData calls).
- * Works across iOS Safari, Android Chrome, and Desktop browsers with TikTok CDN images.
+ * Tainted-canvas-safe B&W charcoal graphite sketch matching desktop Standard Mode.
  */
 function drawCharcoalSketch(ctx, img, size) {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, size, size);
+
   ctx.save();
-  // Use hardware canvas filter where supported (Chrome, Firefox, Safari 18+)
   if ("filter" in ctx) {
-    ctx.filter = "grayscale(100%) contrast(148%) brightness(108%)";
+    ctx.filter = "grayscale(100%) contrast(155%) brightness(112%)";
   }
   drawCoverSquare(ctx, img, size);
   ctx.filter = "none";
   ctx.restore();
 
-  // Guaranteed grayscale fallback for older Safari versions where ctx.filter is ignored
+  // Guaranteed grayscale pass for Safari versions without ctx.filter
   ctx.save();
   ctx.globalCompositeOperation = "saturation";
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, size, size);
   ctx.restore();
 
-  // Subtle warm paper-charcoal tone
+  // Subtle hand-drawn graphite cross-hatching texture
   ctx.save();
-  ctx.globalCompositeOperation = "multiply";
-  ctx.fillStyle = "rgba(244, 236, 218, 0.32)";
-  ctx.fillRect(0, 0, size, size);
-  ctx.restore();
-
-  // Fine diagonal pencil shading strokes
-  ctx.save();
-  ctx.strokeStyle = "rgba(38, 30, 22, 0.09)";
+  ctx.strokeStyle = "rgba(38, 30, 22, 0.085)";
   ctx.lineWidth = 1;
-  for (let x = -size; x < size * 2; x += 9) {
+  for (let x = -size; x < size * 2; x += 8) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
-    ctx.lineTo(x + size * 0.45, size);
+    ctx.lineTo(x + size * 0.42, size);
     ctx.stroke();
   }
   ctx.restore();
 }
 
-function drawWarmColorPortrait(ctx, img, size) {
+/**
+ * Lighter graphite under-sketch drawn during Stage 1 of paid gift portraits.
+ */
+function drawLightLineArt(ctx, img, size) {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, size, size);
+
   ctx.save();
+  ctx.globalAlpha = 0.52;
   if ("filter" in ctx) {
-    ctx.filter = "contrast(106%) saturate(112%)";
+    ctx.filter = "grayscale(100%) contrast(175%) brightness(126%)";
   }
   drawCoverSquare(ctx, img, size);
   ctx.filter = "none";
   ctx.restore();
 
   ctx.save();
-  ctx.globalCompositeOperation = "soft-light";
-  ctx.fillStyle = "rgba(255, 224, 178, 0.14)";
+  ctx.globalCompositeOperation = "saturation";
+  ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, size, size);
   ctx.restore();
 }
 
-function drawStylizedMonogramPortrait(ctx, username, size, isColor) {
-  const hue = hashString(username || "user") % 360;
-  ctx.fillStyle = isColor ? `hsl(${hue}, 58%, 34%)` : "#e7dcc2";
+function drawVibrantColorPortrait(ctx, img, size) {
+  ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, size, size);
 
-  ctx.fillStyle = isColor ? "rgba(255,255,255,0.92)" : "#33291f";
-  ctx.font = `800 ${Math.round(size * 0.40)}px Outfit, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const initials = (username || "?").slice(0, 2).toUpperCase();
-  ctx.fillText(initials, size * 0.5, size * 0.52);
+  ctx.save();
+  if ("filter" in ctx) {
+    ctx.filter = "contrast(108%) saturate(118%) brightness(103%)";
+  }
+  drawCoverSquare(ctx, img, size);
+  ctx.filter = "none";
+  ctx.restore();
+}
+
+/**
+ * Feathered oval/rounded-square alpha mask matching desktop PortraitSketchProcessor.swift
+ * so the portrait dissolves smoothly into the parchment without hard square corners.
+ */
+function applyFeatheredEdgeMask(ctx, size) {
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-in";
+  const grad = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.48,
+    size * 0.30,
+    size * 0.5,
+    size * 0.5,
+    size * 0.50
+  );
+  grad.addColorStop(0, "rgba(0, 0, 0, 1)");
+  grad.addColorStop(0.74, "rgba(0, 0, 0, 0.96)");
+  grad.addColorStop(0.90, "rgba(0, 0, 0, 0.48)");
+  grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  ctx.restore();
+}
+
+function drawStylizedBustFallback(ctx, username, size, isColor) {
+  const hue = hashString(username || "user") % 360;
+  ctx.fillStyle = "#f4efe4";
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.fillStyle = isColor ? `hsl(${hue}, 48%, 38%)` : "#4b433b";
+  // Head
+  ctx.beginPath();
+  ctx.ellipse(size * 0.5, size * 0.39, size * 0.18, size * 0.21, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Shoulders
+  ctx.beginPath();
+  ctx.ellipse(size * 0.5, size * 0.84, size * 0.32, size * 0.22, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+}
+
+/**
+ * Builds an artistic, organic portrait-sketching anchor path matching desktop choreography:
+ * Starts at the eyes/brow, flows through nose/cheeks/mouth/jaw, then sweeps hair crown & shoulders.
+ */
+function buildArtisticPortraitAnchors(seedStr) {
+  const seed = hashString(seedStr);
+  const jitter = (idx, amp) => {
+    const s = Math.sin((seed + idx * 97) * 0.137) * 43758.5453;
+    return ((s - Math.floor(s)) * 2 - 1) * amp;
+  };
+
+  const baseWaypoints = [
+    // Eyes & brows (focal point)
+    [0.39, 0.38], [0.46, 0.36], [0.54, 0.36], [0.61, 0.38],
+    // Nose bridge & cheeks
+    [0.50, 0.45], [0.36, 0.48], [0.64, 0.48], [0.50, 0.53],
+    // Mouth & chin
+    [0.43, 0.59], [0.57, 0.59], [0.50, 0.66],
+    // Jawline & cheekbones sweep
+    [0.34, 0.60], [0.28, 0.46], [0.32, 0.30],
+    // Hair crown
+    [0.44, 0.20], [0.56, 0.20], [0.68, 0.29],
+    // Right temple & jaw
+    [0.72, 0.46], [0.66, 0.61],
+    // Neck & shoulders
+    [0.56, 0.72], [0.44, 0.72], [0.28, 0.78], [0.50, 0.82], [0.72, 0.78],
+    // Outer artistic shading passes
+    [0.78, 0.56], [0.76, 0.32], [0.50, 0.16], [0.24, 0.32], [0.22, 0.58], [0.38, 0.76], [0.62, 0.76]
+  ];
+
+  return baseWaypoints.map(([bx, by], idx) => ({
+    x: Math.max(0.10, Math.min(0.90, bx + jitter(idx * 2, 0.025))),
+    y: Math.max(0.10, Math.min(0.90, by + jitter(idx * 2 + 1, 0.025)))
+  }));
+}
+
+export function sampleAnchorPath(anchors, progress) {
+  if (!anchors || anchors.length === 0) return { x: 0.5, y: 0.5 };
+  if (anchors.length === 1) return anchors[0];
+  const clamped = Math.max(0, Math.min(1, progress));
+  const scaled = clamped * (anchors.length - 1);
+  const idx = Math.min(anchors.length - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  const a = anchors[idx];
+  const b = anchors[idx + 1];
+  return {
+    x: a.x + (b.x - a.x) * frac,
+    y: a.y + (b.y - a.y) * frac
+  };
 }
 
 function hashString(str) {
