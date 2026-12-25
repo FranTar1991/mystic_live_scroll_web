@@ -12,7 +12,8 @@ const SOUND_URLS = {
   writing: "./assets/writing-name-asmr.wav",
   paperRemove: "./assets/paper-remove.mp3",
   calloutReset: "./assets/callout-reset.m4a",
-  fanfare: "./assets/tier-fanfare.mp3"
+  fanfare: "./assets/tier-fanfare.mp3",
+  insectSquash: "./assets/insect-squash.mp3"
 };
 
 export class AudioController {
@@ -76,6 +77,7 @@ export class AudioController {
       this._loadBuffer("pencil");
       this._loadBuffer("writing");
       this._loadBuffer("paperRemove");
+      this._loadBuffer("insectSquash");
     }
   }
 
@@ -311,56 +313,33 @@ export class AudioController {
   }
 
   /**
-   * Realistic crunchy + wet squash sound when an insect is eliminated.
+   * Plays the user's custom insect squash sound via Web Audio API (Spotify-safe, zero-latency).
    */
   playInsectSquash() {
     if (!this.unlocked || !this.ctx) return;
     if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
-    try {
-      const now = this.ctx.currentTime;
 
-      // 1. Chitin shell crunch (bandpass-filtered noise burst)
-      const noiseBuf = this._getNoiseBuffer();
-      if (noiseBuf) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = noiseBuf;
-        const filter = this.ctx.createBiquadFilter();
-        filter.type = "bandpass";
-        filter.frequency.setValueAtTime(1650, now);
-        filter.frequency.exponentialRampToValueAtTime(420, now + 0.14);
-        filter.Q.value = 1.4;
-
-        const nGain = this.ctx.createGain();
-        nGain.gain.setValueAtTime(0.32, now);
-        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-
-        src.connect(filter);
-        filter.connect(nGain);
-        nGain.connect(this.ctx.destination);
-        src.start(now);
-        src.stop(now + 0.16);
+    const playBuf = (buf) => {
+      if (!buf || !this.ctx) return;
+      try {
+        const source = this.ctx.createBufferSource();
+        source.buffer = buf;
+        source.playbackRate.value = 0.94 + Math.random() * 0.14;
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.85;
+        source.connect(gain);
+        gain.connect(this.ctx.destination);
+        source.start(0);
+      } catch {
+        // ignore
       }
+    };
 
-      // 2. Wet low-mid squelch drop
-      const osc = this.ctx.createOscillator();
-      const oGain = this.ctx.createGain();
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(280, now);
-      osc.frequency.exponentialRampToValueAtTime(52, now + 0.13);
-      oGain.gain.setValueAtTime(0.18, now);
-      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-
-      const lp = this.ctx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.setValueAtTime(650, now);
-
-      osc.connect(lp);
-      lp.connect(oGain);
-      oGain.connect(this.ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.15);
-    } catch {
-      // ignore
+    const cached = this.bufferCache.get("insectSquash");
+    if (cached) {
+      playBuf(cached);
+    } else {
+      this._loadBuffer("insectSquash").then(playBuf);
     }
   }
 
