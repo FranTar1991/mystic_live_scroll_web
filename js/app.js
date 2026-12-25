@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=17";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=17";
-import { EulerTikTokClient } from "./eulerClient.js?v=17";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=17";
-import { AudioController } from "./audio.js?v=17";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=17";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=18";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=18";
+import { EulerTikTokClient } from "./eulerClient.js?v=18";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=18";
+import { AudioController } from "./audio.js?v=18";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=18";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -59,6 +59,17 @@ class MysticStandardWebApp {
     this.btnOpenConfig = document.getElementById("btn-open-config");
     this.btnFullscreen = document.getElementById("btn-fullscreen");
     this.wakeLock = null;
+
+    // Lower-Left Camera PiP
+    this.cameraPipWrapEl = document.getElementById("camera-pip-wrap");
+    this.cameraPipBoxEl = document.getElementById("camera-pip-box");
+    this.cameraPipVideoEl = document.getElementById("camera-pip-video");
+    this.cameraPipErrorEl = document.getElementById("camera-pip-error");
+    this.btnCameraEye = document.getElementById("btn-camera-eye");
+    this.cameraEyeOpenSvg = document.getElementById("camera-eye-open-svg");
+    this.cameraEyeClosedSvg = document.getElementById("camera-eye-closed-svg");
+    this.cameraStream = null;
+    this.cameraOpen = false;
 
     this.connectDrawerEl = document.getElementById("connect-drawer");
     this.drawerStatusDotEl = document.getElementById("drawer-status-dot");
@@ -205,6 +216,63 @@ class MysticStandardWebApp {
     }
   }
 
+  async _toggleCameraPip() {
+    if (this.cameraOpen) {
+      this._closeCameraPip();
+    } else {
+      await this._openCameraPip();
+    }
+  }
+
+  async _openCameraPip() {
+    this.cameraOpen = true;
+    this.cameraPipWrapEl.classList.add("is-open");
+    this.cameraPipBoxEl.classList.remove("hidden");
+    this.cameraPipErrorEl.classList.add("hidden");
+    this.cameraEyeOpenSvg.classList.add("hidden");
+    this.cameraEyeClosedSvg.classList.remove("hidden");
+    this.btnCameraEye.setAttribute("aria-pressed", "true");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      this.cameraPipErrorEl.textContent = "Cámara no disponible";
+      this.cameraPipErrorEl.classList.remove("hidden");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 480 }, height: { ideal: 640 } },
+        audio: false
+      });
+      if (!this.cameraOpen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.cameraStream = stream;
+      this.cameraPipVideoEl.srcObject = stream;
+      await this.cameraPipVideoEl.play().catch(() => {});
+    } catch {
+      this.cameraPipErrorEl.textContent = "Permite acceso a la cámara";
+      this.cameraPipErrorEl.classList.remove("hidden");
+    }
+  }
+
+  _closeCameraPip() {
+    this.cameraOpen = false;
+    this.cameraPipWrapEl.classList.remove("is-open");
+    this.cameraPipBoxEl.classList.add("hidden");
+    this.cameraPipErrorEl.classList.add("hidden");
+    this.cameraEyeOpenSvg.classList.remove("hidden");
+    this.cameraEyeClosedSvg.classList.add("hidden");
+    this.btnCameraEye.setAttribute("aria-pressed", "false");
+
+    if (this.cameraStream) {
+      this.cameraStream.getTracks().forEach((t) => t.stop());
+      this.cameraStream = null;
+    }
+    this.cameraPipVideoEl.srcObject = null;
+  }
+
   _renderSavedProfiles(profiles) {
     this.savedProfilesListEl.innerHTML = "";
     if (!profiles || profiles.length === 0) {
@@ -290,6 +358,11 @@ class MysticStandardWebApp {
     });
 
     this.btnCloseDrawer.addEventListener("click", () => this._closeDrawer());
+
+    // Lower-Left Camera PiP Eye Toggle
+    if (this.btnCameraEye) {
+      this.btnCameraEye.addEventListener("click", () => this._toggleCameraPip());
+    }
 
     this.btnToggleKey.addEventListener("click", () => {
       const showing = this.inputApiKey.type === "text";

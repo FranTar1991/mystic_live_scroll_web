@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=17" />
+  <link rel="stylesheet" href="./styles.css?v=18" />
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -201,6 +201,32 @@
         </form>
       </section>
 
+      <!-- Lower-Left Minimalistic Camera Toggle + Picture-in-Picture Camera Box -->
+      <div id="camera-pip-wrap" class="camera-pip-wrap">
+        <div id="camera-pip-box" class="camera-pip-box hidden" aria-label="Cámara en vivo">
+          <video id="camera-pip-video" class="camera-pip-video" autoplay playsinline muted></video>
+          <div id="camera-pip-error" class="camera-pip-error hidden">Sin acceso a cámara</div>
+        </div>
+        <button
+          id="btn-camera-eye"
+          class="camera-eye-btn"
+          type="button"
+          aria-pressed="false"
+          aria-label="Mostrar u ocultar cámara"
+          title="Mostrar / Ocultar cámara"
+        >
+          <svg id="camera-eye-open-svg" class="camera-eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <svg id="camera-eye-closed-svg" class="camera-eye-svg hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17.94 17.94A10.94 10.94 0 0 1 12 18.5C5.8 18.5 2 12 2 12a18.6 18.6 0 0 1 4.22-4.88" />
+            <path d="M9.9 5.75A10.6 10.6 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.8 18.8 0 0 1-2.16 3.07" />
+            <line x1="2" y1="2" x2="22" y2="22" />
+          </svg>
+        </button>
+      </div>
+
       <!-- BOTTOM: Minimal On-Layout Control Bar (Play/Pause + Connect/Disconnect ONLY) -->
       <footer id="control-bar" class="control-bar" aria-label="Controles">
         <button id="btn-play-pause" class="ctrl-btn ctrl-play" type="button" aria-pressed="false">
@@ -224,6 +250,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js?v=17"></script>
+  <script type="module" src="./js/app.js?v=18"></script>
 </body>
 </html>
