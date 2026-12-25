@@ -14,49 +14,54 @@ const SPECIES_LIST = ["cockroach", "ant", "beetle", "spider", "earwig"];
 
 const TIER_SKINS = {
   viewer: {
-    bodyPrimary: "#4a3221",
-    bodySecondary: "#2c1d12",
-    accent: "#6e4e35",
-    legColor: "#24170e",
-    ringColor: "#94a3b8",
-    ichor: "#6b7c32",
-    sheen: null
+    bodyPrimary: "#1c2430",
+    bodySecondary: "#0b0f17",
+    accent: "#a3e635",
+    legColor: "#0a0d14",
+    rimColor: "rgba(226, 232, 240, 0.55)",
+    ringColor: "#a3e635",
+    ichor: "#84cc16",
+    sheen: "rgba(226, 232, 240, 0.34)"
   },
   small: {
-    bodyPrimary: "#0e7490",
-    bodySecondary: "#164e63",
-    accent: "#22d3ee",
-    legColor: "#083344",
+    bodyPrimary: "#06b6d4",
+    bodySecondary: "#0e4f63",
+    accent: "#67e8f9",
+    legColor: "#082f49",
+    rimColor: "rgba(103, 232, 249, 0.78)",
     ringColor: "#00f5d4",
     ichor: "#2dd4bf",
-    sheen: "rgba(34, 211, 238, 0.35)"
+    sheen: "rgba(165, 243, 252, 0.48)"
   },
   medium: {
-    bodyPrimary: "#be123c",
-    bodySecondary: "#6b0f26",
-    accent: "#fb7185",
+    bodyPrimary: "#e11d48",
+    bodySecondary: "#700c26",
+    accent: "#fda4af",
     legColor: "#4c0519",
+    rimColor: "rgba(253, 164, 175, 0.80)",
     ringColor: "#ff1e56",
     ichor: "#f43f5e",
-    sheen: "rgba(255, 130, 165, 0.38)"
+    sheen: "rgba(255, 190, 210, 0.48)"
   },
   big: {
-    bodyPrimary: "#7e22ce",
+    bodyPrimary: "#9333ea",
     bodySecondary: "#3b0764",
-    accent: "#e879f9",
+    accent: "#f0abfc",
     legColor: "#2e1065",
+    rimColor: "rgba(240, 171, 252, 0.85)",
     ringColor: "#d946ef",
     ichor: "#c084fc",
-    sheen: "rgba(232, 121, 249, 0.42)"
+    sheen: "rgba(245, 208, 254, 0.52)"
   },
   superBig: {
-    bodyPrimary: "#d97706",
+    bodyPrimary: "#f59e0b",
     bodySecondary: "#78350f",
-    accent: "#fde047",
+    accent: "#fef08a",
     legColor: "#451a03",
+    rimColor: "rgba(254, 240, 138, 0.95)",
     ringColor: "#fde047",
     ichor: "#facc15",
-    sheen: "rgba(254, 240, 138, 0.5)"
+    sheen: "rgba(255, 251, 205, 0.62)"
   }
 };
 
@@ -112,8 +117,16 @@ export class InsectSurvivalGame {
     this.pointerMovedDist = 0;
     this.pointerHandledHit = false;
 
-    // Pre-baked organic floor tile (built once for fast 30fps iPhone GPU rendering)
+    // Load user's realistic garbage-alley background image (with instant fallback tile while loading)
     this.floorPatternCanvas = this._createOrganicFloorTile();
+    this.bgImage = new Image();
+    this.bgImageLoaded = false;
+    this.bgImage.onload = () => {
+      if (this.bgImage.naturalWidth > 0) {
+        this.bgImageLoaded = true;
+      }
+    };
+    this.bgImage.src = "./assets/insect-bg.jpg";
 
     this._bindPointerEvents();
   }
@@ -710,23 +723,31 @@ export class InsectSurvivalGame {
       return;
     }
 
-    // 1. Tile organic weathered floor background & render world-space entities with zoom
+    // 1. Render garbage-alley world background & world-space entities with zoom
     ctx.save();
     ctx.scale(this.zoom, this.zoom);
     ctx.translate(-this.camX, -this.camY);
 
-    const tile = this.floorPatternCanvas;
-    const tw = tile.width;
-    const th = tile.height;
-    const viewW = w / this.zoom;
-    const viewH = h / this.zoom;
-    const startTileX = Math.floor(this.camX / tw) * tw;
-    const startTileY = Math.floor(this.camY / th) * th;
-    const endTileX = this.camX + viewW + tw;
-    const endTileY = this.camY + viewH + th;
-    for (let y = startTileY; y < endTileY; y += th) {
-      for (let x = startTileX; x < endTileX; x += tw) {
-        ctx.drawImage(tile, x, y);
+    if (this.bgImageLoaded) {
+      // Draw the uploaded garbage-alley photo cleanly covering the 1200x1800 world
+      ctx.drawImage(this.bgImage, 0, 0, WORLD_W, WORLD_H);
+      // Slight subtle darkening pass so bright neon/obsidian insects pop with sharp contrast!
+      ctx.fillStyle = "rgba(8, 10, 16, 0.24)";
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    } else {
+      const tile = this.floorPatternCanvas;
+      const tw = tile.width;
+      const th = tile.height;
+      const viewW = w / this.zoom;
+      const viewH = h / this.zoom;
+      const startTileX = Math.floor(this.camX / tw) * tw;
+      const startTileY = Math.floor(this.camY / th) * th;
+      const endTileX = this.camX + viewW + tw;
+      const endTileY = this.camY + viewH + th;
+      for (let y = startTileY; y < endTileY; y += th) {
+        for (let x = startTileX; x < endTileX; x += tw) {
+          ctx.drawImage(tile, x, y);
+        }
       }
     }
 
@@ -839,10 +860,10 @@ export class InsectSurvivalGame {
     ctx.save();
     ctx.translate(insect.x, insect.y);
 
-    // Subtle ground shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.34)";
+    // High-contrast ground shadow + subtle luminous rim halo so insects pop cleanly off the garbage floor
+    ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
     ctx.beginPath();
-    ctx.ellipse(3, 5, s * 0.92, s * 0.62, insect.angle, 0, Math.PI * 2);
+    ctx.ellipse(3, 5, s * 1.0, s * 0.68, insect.angle, 0, Math.PI * 2);
     ctx.fill();
 
     // Rotated insect body & animated legs
@@ -1424,8 +1445,17 @@ function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
     ctx.stroke();
   }
 
+  // High-contrast carapace rim outline so every insect pops cleanly against the textured garbage floor
+  if (skin.rimColor) {
+    ctx.strokeStyle = skin.rimColor;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.08, 0, s * 0.86, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   // Wet chitin specular highlight on every insect carapace
-  ctx.fillStyle = skin.sheen || "rgba(255, 240, 220, 0.16)";
+  ctx.fillStyle = skin.sheen || "rgba(255, 240, 220, 0.24)";
   ctx.beginPath();
   ctx.ellipse(-s * 0.14, -s * 0.16, s * 0.38, s * 0.11, -0.15, 0, Math.PI * 2);
   ctx.fill();
