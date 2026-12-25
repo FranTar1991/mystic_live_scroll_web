@@ -789,22 +789,6 @@ body {
   z-index: 2;
 }
 
-.arcade-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  z-index: 8;
-  cursor: pointer;
-  animation: arcadeFadeIn 0.32s ease-out;
-}
-
-@keyframes arcadeFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 /* Standard Mode Queue Counters Badge (Upper-Left of Paper) */
 .queue-badge {
   position: absolute;
@@ -1417,8 +1401,25 @@ body {
 }
 
 .ctrl-config {
-  flex: 0 0 42px;
+  flex: 0 0 40px;
   font-size: 15px;
+}
+
+.ctrl-subtle {
+  color: rgba(226, 232, 240, 0.56);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.ctrl-subtle.is-active {
+  color: #67e8f9;
+  border-color: rgba(34, 211, 238, 0.65);
+  background: rgba(14, 116, 144, 0.32);
+}
+
+.ctrl-svg-icon {
+  width: 17px;
+  height: 17px;
+  display: block;
 }
 
 .status-dot {

@@ -41,7 +41,7 @@ export async function preparePortraitSketch({ avatarUrl, avatarUrls = [], userna
   const candidates = [];
   const seen = new Set();
   for (const url of [avatarUrl, ...(Array.isArray(avatarUrls) ? avatarUrls : [])]) {
-    if (typeof url === "string" && /^https?:\/\//i.test(url) && !seen.has(url)) {
+    if (typeof url === "string" && /^(https?:\/\/|\.\/|\/)/i.test(url) && !seen.has(url)) {
       seen.add(url);
       candidates.push(url);
     }

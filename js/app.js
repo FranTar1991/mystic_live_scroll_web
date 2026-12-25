@@ -1,10 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=19";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=19";
-import { EulerTikTokClient } from "./eulerClient.js?v=19";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=19";
-import { AudioController } from "./audio.js?v=19";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=19";
-import { ArcadeMiniGame } from "./arcadeMiniGame.js?v=19";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=20";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=20";
+import { EulerTikTokClient } from "./eulerClient.js?v=20";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=20";
+import { AudioController } from "./audio.js?v=20";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=20";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=20";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -36,8 +36,6 @@ class MysticStandardWebApp {
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
     this.paperCtx = this.paperCanvas.getContext("2d");
-    this.arcadeCanvas = document.getElementById("arcade-canvas");
-    this.arcadeGame = new ArcadeMiniGame(this.arcadeCanvas);
     this.canvasIdleHintEl = document.getElementById("canvas-idle-hint");
     this.canvasIdleTextEl = document.getElementById("canvas-idle-text");
 
@@ -59,6 +57,7 @@ class MysticStandardWebApp {
     this.btnConnectToggle = document.getElementById("btn-connect-toggle");
     this.connectBtnLabelEl = document.getElementById("connect-btn-label");
     this.barStatusDotEl = document.getElementById("bar-status-dot");
+    this.btnFakePortraits = document.getElementById("btn-fake-portraits");
     this.btnOpenConfig = document.getElementById("btn-open-config");
     this.btnFullscreen = document.getElementById("btn-fullscreen");
     this.wakeLock = null;
@@ -76,9 +75,9 @@ class MysticStandardWebApp {
     this.cameraOpen = false;
     this.cameraFacingMode = "user"; // "user" (front) | "environment" (back)
 
-    // Inactivity tracker for 30s Retro Arcade Mini-Game
-    this.lastLiveActivityMs = performance.now();
-    this.arcadeIdleDelayMs = 30000;
+    // Desktop-matching Fake Portraits placeholder scheduler (real portraits always have priority)
+    this.fakePortraitsEnabled = loadFakePortraitsEnabled();
+    this.fakePortraitScheduler = new FakePortraitPlaceholderScheduler();
 
     this.connectDrawerEl = document.getElementById("connect-drawer");
     this.drawerStatusDotEl = document.getElementById("drawer-status-dot");
@@ -135,6 +134,7 @@ class MysticStandardWebApp {
 
     this._initCredentialsUI();
     this._initFullscreenAndPwa();
+    this._updateFakePortraitsUI();
     this._bindEvents();
     this._resizeCanvas();
     this._updateQueueUI();
@@ -286,11 +286,10 @@ class MysticStandardWebApp {
     }
   }
 
-  _markLiveActivity() {
-    this.lastLiveActivityMs = performance.now();
-    if (this.arcadeGame.active) {
-      this.arcadeGame.hide();
-    }
+  _updateFakePortraitsUI() {
+    if (!this.btnFakePortraits) return;
+    this.btnFakePortraits.classList.toggle("is-active", this.fakePortraitsEnabled);
+    this.btnFakePortraits.setAttribute("aria-pressed", String(this.fakePortraitsEnabled));
   }
 
   _closeCameraPip() {
@@ -350,15 +349,17 @@ class MysticStandardWebApp {
       window.removeEventListener("pointerdown", unlockOnce);
     };
     window.addEventListener("pointerdown", unlockOnce, { passive: true });
-    window.addEventListener("resize", () => {
-      this._resizeCanvas();
-      this.arcadeGame.resize();
-    });
+    window.addEventListener("resize", () => this._resizeCanvas());
 
-    // Tapping the arcade mini-game canvas directly also fires the spaceship laser
-    this.arcadeCanvas.addEventListener("pointerdown", () => {
-      this.arcadeGame.fireFromTap(1);
-    }, { passive: true });
+    // Subtle icon-only Fake Portraits toggle (no label)
+    if (this.btnFakePortraits) {
+      this.btnFakePortraits.addEventListener("click", () => {
+        this.audio.unlock();
+        this.fakePortraitsEnabled = !this.fakePortraitsEnabled;
+        saveFakePortraitsEnabled(this.fakePortraitsEnabled);
+        this._updateFakePortraitsUI();
+      });
+    }
 
     // Play / Pause Drawings + Timer + Podium TTL
     this.btnPlayPause.addEventListener("click", () => {
@@ -542,7 +543,6 @@ class MysticStandardWebApp {
      TIKTOK LIVE EVENT HANDLERS
      ========================================================= */
   _handleMemberJoin({ username, avatarUrl, avatarUrls }) {
-    this._markLiveActivity();
     const result = this.domain.recordViewerJoin({ username, avatarUrl, avatarUrls });
     if (!result) return;
 
@@ -559,22 +559,15 @@ class MysticStandardWebApp {
     this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
     this._updateEngagementCountersUI();
     this._renderRanking();
-
-    // Taps shoot lasers when the idle arcade mini-game is on screen!
-    if (this.arcadeGame.active) {
-      this.arcadeGame.fireFromTap(likeCount);
-    }
   }
 
   _handleComment({ username, avatarUrl, avatarUrls }) {
-    this._markLiveActivity();
     this.domain.recordComment({ username, avatarUrl, avatarUrls });
     this._updateEngagementCountersUI();
     this._renderRanking();
   }
 
   _handleGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount }) {
-    this._markLiveActivity();
     const result = this.domain.recordGift({
       username,
       avatarUrl,
@@ -833,7 +826,8 @@ class MysticStandardWebApp {
       return;
     }
 
-    const job = this.domain.popNextJob();
+    // Real portraits (rewards, gifts, real viewers) ALWAYS have priority!
+    let job = this.domain.popNextJob();
     if (!job) {
       // Return from spotlight cleanly once hold finishes and no spotlight job is next
       if (this.spotlightMode !== "none") {
@@ -842,7 +836,17 @@ class MysticStandardWebApp {
       if (this.domain.checkReleaseRecapHold(false)) {
         this._updateTimerUI();
       }
-      return;
+      // Only draw a fake placeholder portrait when the real queue is completely empty (desktop rule)
+      const q = this.domain.getQueueCounts();
+      const canUseFake = this.fakePortraitScheduler.shouldDrawPlaceholder({
+        enabled: this.fakePortraitsEnabled,
+        realQueueIsEmpty: q.gifts === 0 && q.viewers === 0,
+        isManuallyPaused: this.isPaused,
+        isRecapHold: this.domain.recapHold
+      });
+      if (!canUseFake) return;
+      job = this.fakePortraitScheduler.nextPlaceholderJob();
+      if (!job) return;
     }
 
     this.isBusyStartingJob = true;
@@ -1478,23 +1482,9 @@ class MysticStandardWebApp {
         }
 
         if (this.activeDraw) {
-          this.lastLiveActivityMs = now;
-          if (this.arcadeGame.active) this.arcadeGame.hide();
           this._updateActiveDrawing(dtMs, now);
         } else {
           this._tryStartNextJob(now);
-
-          // Show Retro Arcade Mini-Game after 30s of inactivity with nothing queued or drawing
-          const q = this.domain.getQueueCounts();
-          const isIdle = !this.activeDraw && !this.isBusyStartingJob && q.gifts === 0 && q.viewers === 0;
-          if (isIdle && now - this.lastLiveActivityMs >= this.arcadeIdleDelayMs) {
-            if (!this.arcadeGame.active) {
-              this.arcadeGame.show();
-            }
-            this.arcadeGame.update(dtMs);
-          } else if (this.arcadeGame.active) {
-            this.arcadeGame.hide();
-          }
         }
       }
 

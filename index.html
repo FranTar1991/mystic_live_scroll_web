@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=19" />
+  <link rel="stylesheet" href="./styles.css?v=20" />
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -113,9 +113,6 @@
 
               <!-- Drawing Surface -->
               <canvas id="paper-canvas" class="paper-canvas"></canvas>
-
-              <!-- Retro Arcade Idle Mini-Game (appears after 30s of inactivity, hides on any event) -->
-              <canvas id="arcade-canvas" class="arcade-canvas hidden" aria-label="Mini juego espacial"></canvas>
 
               <!-- Idle hint when connected/disconnected with empty sheet -->
               <div id="canvas-idle-hint" class="canvas-idle-hint">
@@ -256,6 +253,21 @@
           <span id="connect-btn-label">Conectar TikTok</span>
         </button>
 
+        <button
+          id="btn-fake-portraits"
+          class="ctrl-btn ctrl-config ctrl-subtle"
+          type="button"
+          aria-pressed="false"
+          aria-label="Retratos de relleno"
+          title="Retratos de relleno"
+        >
+          <svg class="ctrl-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="12" cy="10" r="3" />
+            <path d="M7 18.5c1.2-2.2 3-3.3 5-3.3s3.8 1.1 5 3.3" />
+          </svg>
+        </button>
+
         <button id="btn-open-config" class="ctrl-btn ctrl-config" type="button" aria-label="Configurar usuario y API Key" title="Usuario y API Key">
           🔑
         </button>
@@ -267,6 +279,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js?v=19"></script>
+  <script type="module" src="./js/app.js?v=20"></script>
 </body>
 </html>

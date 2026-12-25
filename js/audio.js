@@ -1,100 +1,171 @@
 /**
- * Mobile-Friendly Single-Channel Audio Controller (Desktop Standard Mode SFX & Callouts)
- * - Plays ONE SFX / voice callout at a time (strict FIFO queue, max 2 queued) — zero overlapping clips!
- * - Soft 3% default pencil ASMR loop
- * - Zero sound on viewer joins, likes, comments, or ranking changes
+ * Spotify-Friendly Web Audio API Controller
+ * - Uses 100% Web Audio API (AudioContext + AudioBufferSourceNode) with ZERO HTML <audio> elements
+ * - Sets navigator.audioSession.type = "ambient" (iOS Safari 17+) so background music (Spotify / Apple Music)
+ *   NEVER pauses when pencil ASMR, paper slide, or round reset sounds play!
+ * - Soft 3% default pencil ASMR volume
+ * - Single-channel sequential SFX playback (zero overlapping clips)
  */
 
-const SFX_FILES = {
-  giftExplosion: "./assets/gift-explosion.mp3",
-  fanfare: "./assets/tier-fanfare.mp3",
-  calloutFan: "./assets/callout-fan.m4a",
-  calloutVip: "./assets/callout-vip.m4a",
-  calloutSuperVip: "./assets/callout-super-vip.m4a",
-  calloutLegend: "./assets/callout-legend.m4a",
+const SOUND_URLS = {
+  pencil: "./assets/pencil-asmr.wav",
+  writing: "./assets/writing-name-asmr.wav",
+  paperRemove: "./assets/paper-remove.mp3",
   calloutReset: "./assets/callout-reset.m4a",
-  paperRemove: "./assets/paper-remove.mp3"
+  fanfare: "./assets/tier-fanfare.mp3"
 };
 
 export class AudioController {
   constructor() {
+    this.ctx = null;
     this.unlocked = false;
     this.pencilVolume = 0.03; // 3% default per user preference
-    this.sfxVolume = 0.58;
+    this.sfxVolume = 0.55;
 
-    this.pencilAudio = new Audio("./assets/pencil-asmr.wav");
-    this.pencilAudio.loop = true;
-    this.pencilAudio.volume = this.pencilVolume;
-    this.pencilAudio.preload = "auto";
+    /** @type {Map<string, AudioBuffer>} */
+    this.bufferCache = new Map();
+    /** @type {Map<string, Promise<AudioBuffer|null>>} */
+    this.pendingLoads = new Map();
 
-    this.writingAudio = new Audio("./assets/writing-name-asmr.wav");
-    this.writingAudio.loop = true;
-    this.writingAudio.volume = this.pencilVolume;
-    this.writingAudio.preload = "auto";
+    // Active looping drawing node
+    this.activeLoopMode = null;
+    this.activeLoopSource = null;
+    this.activeLoopGain = null;
 
-    this.activeLoop = null;
-
-    // Single-channel sequential SFX/Voice player so sounds NEVER overlap
-    this.activeSfx = null;
+    // Single-channel sequential SFX queue
+    this.activeSfxSource = null;
     this.sfxQueue = [];
   }
 
   unlock() {
-    if (this.unlocked) return;
-    this.unlocked = true;
-    for (const track of [this.pencilAudio, this.writingAudio]) {
-      const prevVol = track.volume;
-      track.volume = 0;
-      track.play().then(() => {
-        track.pause();
-        track.currentTime = 0;
-        track.volume = prevVol;
-      }).catch(() => {
-        track.volume = prevVol;
+    if (!this.ctx) {
+      // Request ambient audio mixing on iOS Safari so Spotify keeps playing
+      try {
+        if ("audioSession" in navigator && navigator.audioSession) {
+          navigator.audioSession.type = "ambient";
+        }
+      } catch {
+        // Ignore if unsupported
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+      }
+    }
+
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+
+    if (!this.unlocked) {
+      this.unlocked = true;
+      // Preload core drawing loops silently in background
+      this._loadBuffer("pencil");
+      this._loadBuffer("writing");
+      this._loadBuffer("paperRemove");
+    }
+  }
+
+  async _loadBuffer(key) {
+    if (!this.ctx) return null;
+    if (this.bufferCache.has(key)) return this.bufferCache.get(key);
+    if (this.pendingLoads.has(key)) return this.pendingLoads.get(key);
+
+    const url = SOUND_URLS[key];
+    if (!url) return null;
+
+    const promise = fetch(url)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => (arr && this.ctx ? this.ctx.decodeAudioData(arr) : null))
+      .then((buf) => {
+        if (buf) this.bufferCache.set(key, buf);
+        this.pendingLoads.delete(key);
+        return buf || null;
+      })
+      .catch(() => {
+        this.pendingLoads.delete(key);
+        return null;
+      });
+
+    this.pendingLoads.set(key, promise);
+    return promise;
+  }
+
+  startDrawingLoop(mode = "sketch") {
+    if (!this.unlocked || !this.ctx) return;
+    const key = mode === "signature" ? "writing" : "pencil";
+    if (this.activeLoopMode === key && this.activeLoopSource) return;
+
+    this.stopDrawingLoop();
+    this.activeLoopMode = key;
+
+    const cached = this.bufferCache.get(key);
+    if (cached) {
+      this._beginLoopNode(key, cached);
+    } else {
+      this._loadBuffer(key).then((buf) => {
+        if (buf && this.activeLoopMode === key && !this.activeLoopSource) {
+          this._beginLoopNode(key, buf);
+        }
       });
     }
   }
 
-  startDrawingLoop(mode = "sketch") {
-    if (!this.unlocked) return;
-    const target = mode === "signature" ? this.writingAudio : this.pencilAudio;
-    if (this.activeLoop === target && !target.paused) return;
+  _beginLoopNode(key, buffer) {
+    if (!this.ctx || this.activeLoopMode !== key) return;
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    try {
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
 
-    this.stopDrawingLoop();
-    this.activeLoop = target;
-    target.volume = this.pencilVolume;
-    target.play().catch(() => {});
-  }
+      const gain = this.ctx.createGain();
+      gain.gain.value = this.pencilVolume;
 
-  stopDrawingLoop() {
-    if (this.activeLoop) {
-      try {
-        this.activeLoop.pause();
-      } catch {
-        // ignore
-      }
-      this.activeLoop = null;
+      source.connect(gain);
+      gain.connect(this.ctx.destination);
+      source.start(0);
+
+      this.activeLoopSource = source;
+      this.activeLoopGain = gain;
+    } catch {
+      // Ignore Web Audio start errors
     }
   }
 
-  /**
-   * Queues a single SFX/voice clip so only ONE sound plays at a time.
-   * Paper-remove can play softly without blocking voice callouts.
-   */
-  playSfx(name, volumeScale = 1.0, { interrupt = false } = {}) {
-    if (!this.unlocked) return;
-    const src = SFX_FILES[name];
-    if (!src) return;
-
-    // Paper swap is a brief foley sound — don't stall or interrupt a voice callout
-    if (name === "paperRemove") {
+  stopDrawingLoop() {
+    this.activeLoopMode = null;
+    if (this.activeLoopSource) {
       try {
-        const paper = new Audio(src);
-        paper.volume = Math.max(0, Math.min(1, this.sfxVolume * volumeScale));
-        paper.play().catch(() => {});
+        this.activeLoopSource.stop();
+        this.activeLoopSource.disconnect();
       } catch {
         // ignore
       }
+      this.activeLoopSource = null;
+    }
+    if (this.activeLoopGain) {
+      try {
+        this.activeLoopGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeLoopGain = null;
+    }
+  }
+
+  playSfx(name, volumeScale = 1.0, { interrupt = false } = {}) {
+    if (!this.unlocked || !this.ctx || !SOUND_URLS[name]) return;
+
+    // Paper-remove is brief foley; play directly via Web Audio without blocking other SFX
+    if (name === "paperRemove") {
+      this._loadBuffer(name).then((buf) => {
+        if (!buf || !this.ctx) return;
+        this._playOneShotBuffer(buf, volumeScale);
+      });
       return;
     }
 
@@ -102,55 +173,82 @@ export class AudioController {
       this._stopActiveSfx();
       this.sfxQueue = [];
     } else if (this.sfxQueue.length >= 2) {
-      // Keep queue bounded so bursts never create a long backlog
       this.sfxQueue.shift();
     }
 
-    this.sfxQueue.push({ src, volumeScale });
-    if (!this.activeSfx) {
+    this.sfxQueue.push({ name, volumeScale });
+    if (!this.activeSfxSource) {
       this._drainSfxQueue();
+    }
+  }
+
+  _playOneShotBuffer(buffer, volumeScale) {
+    if (!this.ctx) return;
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    try {
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      const gain = this.ctx.createGain();
+      gain.gain.value = Math.max(0, Math.min(1, this.sfxVolume * volumeScale));
+      source.connect(gain);
+      gain.connect(this.ctx.destination);
+      source.start(0);
+    } catch {
+      // ignore
     }
   }
 
   _stopActiveSfx() {
-    if (this.activeSfx) {
+    if (this.activeSfxSource) {
       try {
-        this.activeSfx.onended = null;
-        this.activeSfx.onerror = null;
-        this.activeSfx.pause();
+        this.activeSfxSource.onended = null;
+        this.activeSfxSource.stop();
+        this.activeSfxSource.disconnect();
       } catch {
         // ignore
       }
-      this.activeSfx = null;
+      this.activeSfxSource = null;
     }
   }
 
   _drainSfxQueue() {
-    if (this.activeSfx || this.sfxQueue.length === 0) return;
+    if (this.activeSfxSource || this.sfxQueue.length === 0 || !this.ctx) return;
     const next = this.sfxQueue.shift();
-    try {
-      const clip = new Audio(next.src);
-      clip.volume = Math.max(0, Math.min(1, this.sfxVolume * next.volumeScale));
-      this.activeSfx = clip;
-      const done = () => {
-        if (this.activeSfx === clip) {
-          this.activeSfx = null;
-          this._drainSfxQueue();
-        }
-      };
-      clip.onended = done;
-      clip.onerror = done;
-      clip.play().catch(done);
-    } catch {
-      this.activeSfx = null;
-      this._drainSfxQueue();
-    }
+
+    this._loadBuffer(next.name).then((buf) => {
+      if (!buf || !this.ctx) {
+        this._drainSfxQueue();
+        return;
+      }
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      try {
+        const source = this.ctx.createBufferSource();
+        source.buffer = buf;
+        const gain = this.ctx.createGain();
+        gain.gain.value = Math.max(0, Math.min(1, this.sfxVolume * next.volumeScale));
+        source.connect(gain);
+        gain.connect(this.ctx.destination);
+        this.activeSfxSource = source;
+        source.onended = () => {
+          if (this.activeSfxSource === source) {
+            this.activeSfxSource = null;
+            this._drainSfxQueue();
+          }
+        };
+        source.start(0);
+      } catch {
+        this.activeSfxSource = null;
+        this._drainSfxQueue();
+      }
+    });
   }
 
   /**
-   * Gift explosion & voice callout sounds are muted for now per user request.
+   * Gift explosion & voice callout sounds remain muted per user request.
    */
-  playDrawStartSound() {
-    // Intentionally silent for now
-  }
+  playDrawStartSound() {}
 }
