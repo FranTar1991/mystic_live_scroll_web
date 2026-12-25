@@ -35,16 +35,26 @@ function loadImageNoCors(url) {
  * - B&W charcoal pencil sketch for free viewers
  * - Warm studio color portrait for gifters
  */
-export async function preparePortraitCanvas({ avatarUrl, username, isColor, size = 280 }) {
+export async function preparePortraitCanvas({ avatarUrl, avatarUrls = [], username, isColor, size = 280 }) {
   const off = document.createElement("canvas");
   off.width = size;
   off.height = size;
   const ctx = off.getContext("2d");
 
+  const candidates = [];
+  const seen = new Set();
+  for (const url of [avatarUrl, ...(Array.isArray(avatarUrls) ? avatarUrls : [])]) {
+    if (typeof url === "string" && /^https?:\/\//i.test(url) && !seen.has(url)) {
+      seen.add(url);
+      candidates.push(url);
+    }
+  }
+
   let sourceImg = null;
-  if (avatarUrl) {
+  for (const url of candidates) {
     try {
-      sourceImg = await loadImageNoCors(avatarUrl);
+      sourceImg = await loadImageNoCors(url);
+      if (sourceImg) break;
     } catch {
       sourceImg = null;
     }

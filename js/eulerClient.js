@@ -211,6 +211,7 @@ export class EulerTikTokClient {
         this.onLike({
           username: user.username,
           avatarUrl: user.avatarUrl,
+          avatarUrls: user.avatarUrls,
           likeCount,
           totalLikeCount: Number.isFinite(totalLikeCount) && totalLikeCount > 0 ? totalLikeCount : 0
         });
@@ -226,6 +227,7 @@ export class EulerTikTokClient {
         this.onComment({
           username: user.username,
           avatarUrl: user.avatarUrl,
+          avatarUrls: user.avatarUrls,
           comment
         });
       }
@@ -267,6 +269,7 @@ export class EulerTikTokClient {
       this.onGift({
         username: user.username,
         avatarUrl: user.avatarUrl,
+        avatarUrls: user.avatarUrls,
         giftName,
         giftIconUrl,
         repeatCount,
@@ -284,6 +287,7 @@ export class EulerTikTokClient {
     const record = {
       username: user.username,
       avatarUrl: user.avatarUrl || (prev ? prev.avatarUrl : ""),
+      avatarUrls: user.avatarUrls.length > 0 ? user.avatarUrls : (prev ? prev.avatarUrls : []),
       giftName,
       giftIconUrl: giftIconUrl || (prev ? prev.giftIconUrl : ""),
       repeatCount: Math.max(repeatCount, prev ? prev.repeatCount : 1),
@@ -296,6 +300,7 @@ export class EulerTikTokClient {
       this.onGift({
         username: record.username,
         avatarUrl: record.avatarUrl,
+        avatarUrls: record.avatarUrls,
         giftName: record.giftName,
         giftIconUrl: record.giftIconUrl,
         repeatCount: record.repeatCount,
@@ -309,6 +314,7 @@ export class EulerTikTokClient {
         this.onGift({
           username: latest.username,
           avatarUrl: latest.avatarUrl,
+          avatarUrls: latest.avatarUrls,
           giftName: latest.giftName,
           giftIconUrl: latest.giftIconUrl,
           repeatCount: latest.repeatCount,
@@ -328,37 +334,98 @@ export class EulerTikTokClient {
 }
 
 function extractUser(body) {
-  const u = body.user || body.sender || body;
+  // Prioritize explicit viewer objects; only fall back to body if no nested user object exists
+  const u = body.user || body.sender || body.liker || body;
   const username = String(
-    u.uniqueId || u.unique_id || u.nickname || body.uniqueId || body.nickname || ""
+    u.uniqueId || u.unique_id || u.displayId || u.nickname || u.name ||
+    body.uniqueId || body.displayId || body.nickname || ""
   )
     .trim()
     .replace(/^@+/, "");
 
-  const avatarUrl =
-    firstUrl(u.profilePicture?.urlList) ||
-    firstUrl(u.profilePicture?.urls) ||
-    firstUrl(u.profilePicture?.url) ||
-    firstUrl(u.avatarThumb?.urlList) ||
-    firstUrl(u.avatarThumb?.url_list) ||
-    firstUrl(u.avatarMedium?.urlList) ||
-    firstUrl(u.avatarMedium?.url_list) ||
-    firstUrl(u.avatarLarge?.urlList) ||
-    firstUrl(u.avatar_thumb?.url_list) ||
-    firstUrl(u.avatar_medium?.url_list) ||
-    firstUrl(body.profilePicture?.urlList) ||
-    (typeof u.profilePictureUrl === "string" && u.profilePictureUrl.startsWith("http") ? u.profilePictureUrl : "") ||
-    (typeof body.profilePictureUrl === "string" && body.profilePictureUrl.startsWith("http") ? body.profilePictureUrl : "") ||
-    "";
+  const avatarUrls = collectAvatarUrls(u);
+  const avatarUrl = avatarUrls[0] || "";
 
-  return { username, avatarUrl };
+  return { username, avatarUrl, avatarUrls };
+}
+
+/**
+ * Collects all valid HTTP avatar URLs from a TikTok user object (matching desktop tiktok-worker.mjs),
+ * prioritizing browser-friendly .jpeg / .jpg / .png / .webp over .heic / .avif.
+ */
+function collectAvatarUrls(src) {
+  if (!src || typeof src !== "object") return [];
+  const fields = [
+    src.avatarLarger,
+    src.avatarLarge,
+    src.profilePictureLarge,
+    src.avatarMedium,
+    src.profilePictureMedium,
+    src.profilePictureUrl,
+    src.profilePicture,
+    src.avatarThumb,
+    src.avatar_thumb,
+    src.avatar_medium,
+    src.avatar_larger,
+    src.avatarUrl
+  ];
+
+  const seen = new Set();
+  const preferred = [];
+  const fallback = [];
+
+  for (const field of fields) {
+    const urls = extractUrlList(field);
+    for (const raw of urls) {
+      if (seen.has(raw)) continue;
+      seen.add(raw);
+      if (/\.(jpe?g|png|webp)(\?|$)/i.test(raw)) {
+        preferred.push(raw);
+      } else {
+        fallback.push(raw);
+      }
+    }
+  }
+
+  return [...preferred, ...fallback];
+}
+
+function extractUrlList(field) {
+  if (!field) return [];
+  if (typeof field === "string") {
+    return /^https?:\/\//i.test(field) ? [field] : [];
+  }
+  if (Array.isArray(field)) {
+    return field.filter((item) => typeof item === "string" && /^https?:\/\//i.test(item));
+  }
+  if (typeof field === "object") {
+    const candidates = [
+      field.urlList,
+      field.url,
+      field.urls,
+      field.urlListList,
+      field.url_list
+    ];
+    const out = [];
+    for (const c of candidates) {
+      if (typeof c === "string" && /^https?:\/\//i.test(c)) {
+        out.push(c);
+      } else if (Array.isArray(c)) {
+        for (const item of c) {
+          if (typeof item === "string" && /^https?:\/\//i.test(item)) {
+            out.push(item);
+          }
+        }
+      }
+    }
+    return out;
+  }
+  return [];
 }
 
 function firstUrl(list) {
-  if (typeof list === "string" && list.startsWith("http")) return list;
-  if (!Array.isArray(list) || list.length === 0) return "";
-  const valid = list.find((item) => typeof item === "string" && item.startsWith("http"));
-  return valid || "";
+  const urls = extractUrlList(list);
+  return urls.find((u) => /\.(jpe?g|png|webp)(\?|$)/i.test(u)) || urls[0] || "";
 }
 
 function interpretCloseEvent(event) {

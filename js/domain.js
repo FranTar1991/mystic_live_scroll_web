@@ -122,18 +122,20 @@ export class StandardScrollDomain {
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
 
-  _upsertParticipant({ username, avatarUrl }) {
+  _upsertParticipant({ username, avatarUrl, avatarUrls }) {
     const cleanName = sanitizeDisplayName(username);
     if (!cleanName) return null;
     const key = cleanName.toLowerCase();
     const now = Date.now();
+    const safeUrls = Array.isArray(avatarUrls) ? avatarUrls.filter(Boolean) : [];
 
     let entry = this.participants.get(key);
     if (!entry) {
       entry = {
         key,
         username: cleanName,
-        avatarUrl: avatarUrl || "",
+        avatarUrl: avatarUrl || safeUrls[0] || "",
+        avatarUrls: safeUrls.length > 0 ? safeUrls : (avatarUrl ? [avatarUrl] : []),
         totalCoins: 0,
         totalPoints: 0,
         highestTier: "viewer",
@@ -143,13 +145,14 @@ export class StandardScrollDomain {
       this.participants.set(key, entry);
     } else {
       if (avatarUrl) entry.avatarUrl = avatarUrl;
+      if (safeUrls.length > 0) entry.avatarUrls = safeUrls;
       entry.lastUpdatedAt = now;
     }
     return entry;
   }
 
-  recordViewerJoin({ username, avatarUrl }) {
-    const entry = this._upsertParticipant({ username, avatarUrl });
+  recordViewerJoin({ username, avatarUrl, avatarUrls }) {
+    const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (!entry) return null;
 
     const now = Date.now();
@@ -171,6 +174,7 @@ export class StandardScrollDomain {
           key: entry.key,
           username: entry.username,
           avatarUrl: entry.avatarUrl,
+          avatarUrls: entry.avatarUrls,
           tier: GIFT_TIERS.viewer,
           coins: 0,
           giftName: "",
@@ -184,7 +188,7 @@ export class StandardScrollDomain {
     return { entry, isFreshJoin, queued };
   }
 
-  recordLike({ username, avatarUrl, likeCount, totalLikeCount }) {
+  recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount }) {
     const safeDelta = Math.max(1, Number(likeCount) || 1);
     if (totalLikeCount && totalLikeCount > this.totalLikes) {
       this.totalLikes = totalLikeCount;
@@ -192,24 +196,24 @@ export class StandardScrollDomain {
       this.totalLikes += safeDelta;
     }
 
-    const entry = this._upsertParticipant({ username, avatarUrl });
+    const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (entry) {
       entry.totalPoints += Math.max(1, Math.round(safeDelta * 0.25));
     }
     return { entry, totalLikes: this.totalLikes };
   }
 
-  recordComment({ username, avatarUrl }) {
+  recordComment({ username, avatarUrl, avatarUrls }) {
     this.totalComments += 1;
-    const entry = this._upsertParticipant({ username, avatarUrl });
+    const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (entry) {
       entry.totalPoints += 2;
     }
     return { entry, totalComments: this.totalComments };
   }
 
-  recordGift({ username, avatarUrl, coins, giftName, giftIconUrl, repeatCount, isPaused = false }) {
-    const entry = this._upsertParticipant({ username, avatarUrl });
+  recordGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount, isPaused = false }) {
+    const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (!entry) return null;
 
     const now = Date.now();
@@ -242,6 +246,7 @@ export class StandardScrollDomain {
       key: entry.key,
       username: entry.username,
       avatarUrl: entry.avatarUrl,
+      avatarUrls: entry.avatarUrls,
       tier,
       coins: safeCoins,
       giftName: giftName || "Regalo",

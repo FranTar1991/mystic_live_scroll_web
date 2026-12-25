@@ -1,8 +1,8 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=3";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=3";
-import { EulerTikTokClient } from "./eulerClient.js?v=3";
-import { preparePortraitCanvas } from "./sketchProcessor.js?v=3";
-import { AudioController } from "./audio.js?v=3";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=4";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=4";
+import { EulerTikTokClient } from "./eulerClient.js?v=4";
+import { preparePortraitCanvas } from "./sketchProcessor.js?v=4";
+import { AudioController } from "./audio.js?v=4";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -329,8 +329,8 @@ class MysticStandardWebApp {
   /* =========================================================
      TIKTOK LIVE EVENT HANDLERS
      ========================================================= */
-  _handleMemberJoin({ username, avatarUrl }) {
-    const result = this.domain.recordViewerJoin({ username, avatarUrl });
+  _handleMemberJoin({ username, avatarUrl, avatarUrls }) {
+    const result = this.domain.recordViewerJoin({ username, avatarUrl, avatarUrls });
     if (!result) return;
 
     this._updateQueueUI();
@@ -342,22 +342,23 @@ class MysticStandardWebApp {
     }
   }
 
-  _handleLike({ username, avatarUrl, likeCount, totalLikeCount }) {
-    this.domain.recordLike({ username, avatarUrl, likeCount, totalLikeCount });
+  _handleLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount }) {
+    this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
     this._updateEngagementCountersUI();
     this._renderRanking();
   }
 
-  _handleComment({ username, avatarUrl }) {
-    this.domain.recordComment({ username, avatarUrl });
+  _handleComment({ username, avatarUrl, avatarUrls }) {
+    this.domain.recordComment({ username, avatarUrl, avatarUrls });
     this._updateEngagementCountersUI();
     this._renderRanking();
   }
 
-  _handleGift({ username, avatarUrl, coins, giftName, giftIconUrl, repeatCount }) {
+  _handleGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount }) {
     const result = this.domain.recordGift({
       username,
       avatarUrl,
+      avatarUrls,
       coins,
       giftName,
       giftIconUrl,
@@ -655,6 +656,7 @@ class MysticStandardWebApp {
 
       const portraitCanvas = await preparePortraitCanvas({
         avatarUrl: job.avatarUrl,
+        avatarUrls: job.avatarUrls,
         username: job.username,
         isColor: isGift,
         size: isGift ? 360 : 240
