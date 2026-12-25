@@ -1,10 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=20";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=20";
-import { EulerTikTokClient } from "./eulerClient.js?v=20";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=20";
-import { AudioController } from "./audio.js?v=20";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=20";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=20";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=21";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=21";
+import { EulerTikTokClient } from "./eulerClient.js?v=21";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=21";
+import { AudioController } from "./audio.js?v=21";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=21";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=21";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -36,6 +36,10 @@ class MysticStandardWebApp {
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
     this.paperCtx = this.paperCanvas.getContext("2d");
+    this.completedLayerCanvas = document.createElement("canvas");
+    this.completedLayerCtx = this.completedLayerCanvas.getContext("2d");
+    this.cachedStageRect = null;
+    this.cachedCanvasRect = null;
     this.canvasIdleHintEl = document.getElementById("canvas-idle-hint");
     this.canvasIdleTextEl = document.getElementById("canvas-idle-text");
 
@@ -125,9 +129,11 @@ class MysticStandardWebApp {
     this.rankingUserPausedUntil = 0;
     this.rankingEdgeHoldUntil = 0;
 
-    // Throttled timer/podium housekeeping
+    // Throttled timer/podium/ranking housekeeping (prevents iPhone DOM thrashing)
     this.lastTimerText = "";
     this.lastPodiumPruneMs = 0;
+    this.rankingDirty = false;
+    this.lastRankingRenderMs = 0;
 
     // Animation Clock
     this.lastFrameTime = performance.now();
@@ -547,7 +553,7 @@ class MysticStandardWebApp {
     if (!result) return;
 
     this._updateQueueUI();
-    this._renderRanking();
+    this.rankingDirty = true;
 
     // Silent join (no sound when a new person joins, per user request)
     if (result.isFreshJoin) {
@@ -558,13 +564,13 @@ class MysticStandardWebApp {
   _handleLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount }) {
     this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
     this._updateEngagementCountersUI();
-    this._renderRanking();
+    this.rankingDirty = true;
   }
 
   _handleComment({ username, avatarUrl, avatarUrls }) {
     this.domain.recordComment({ username, avatarUrl, avatarUrls });
     this._updateEngagementCountersUI();
-    this._renderRanking();
+    this.rankingDirty = true;
   }
 
   _handleGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount }) {
@@ -583,7 +589,7 @@ class MysticStandardWebApp {
     // Update queue, podium & ranking silently on arrival; sounds & effects play ONLY when drawn on screen
     this._updateQueueUI();
     this._renderPodiumCarousel();
-    this._renderRanking();
+    this.rankingDirty = true;
   }
 
   _triggerDrawImpactFlash() {
@@ -773,7 +779,11 @@ class MysticStandardWebApp {
     const rect = this.paperSheetEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cache layout rects so per-frame hand positioning NEVER triggers synchronous reflow on iPhone
+    this.cachedStageRect = this.stageEl.getBoundingClientRect();
+    this.cachedCanvasRect = rect;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const targetW = Math.round(rect.width * dpr);
     const targetH = Math.round(rect.height * dpr);
 
@@ -781,16 +791,43 @@ class MysticStandardWebApp {
       this.paperCanvas.width = targetW;
       this.paperCanvas.height = targetH;
       this.paperCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      this.completedLayerCanvas.width = targetW;
+      this.completedLayerCanvas.height = targetH;
+      this.completedLayerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      this._rebuildCompletedLayer();
       this._redrawSheet();
     }
   }
 
   _getCanvasLogicalSize() {
-    const rect = this.paperSheetEl.getBoundingClientRect();
+    const rect = this.cachedCanvasRect || this.paperSheetEl.getBoundingClientRect();
     return {
       width: Math.max(1, rect.width),
       height: Math.max(1, rect.height)
     };
+  }
+
+  _rebuildCompletedLayer() {
+    const { width: sheetW, height: sheetH } = this._getCanvasLogicalSize();
+    const ctx = this.completedLayerCtx;
+    ctx.clearRect(0, 0, sheetW, sheetH);
+    for (const slot of this.completedSlots) {
+      const box = this._slotToPixels(slot.placement, sheetW, sheetH);
+      this._drawPortraitSlot(
+        ctx,
+        slot.portraitCanvas,
+        slot.job,
+        slot.isGift,
+        box,
+        1,
+        slot.hasRing ? 1 : 0,
+        slot.isRank4to10,
+        slot.isTop3Reward,
+        1
+      );
+    }
   }
 
   /**
@@ -813,6 +850,7 @@ class MysticStandardWebApp {
     this.completedSlots = [];
     this.viewerPlacements = [];
     this.sheetMode = nextMode;
+    this._rebuildCompletedLayer();
     this._redrawSheet();
 
     this.paperSheetEl.classList.remove("paper-swap-out");
@@ -944,7 +982,7 @@ class MysticStandardWebApp {
         avatarUrls: job.avatarUrls,
         username: job.username,
         isColor: isColorPortrait,
-        size: isDedicatedColor ? 380 : 280
+        size: isDedicatedColor ? 300 : 210
       });
 
       const revealCanvas = document.createElement("canvas");
@@ -1007,10 +1045,10 @@ class MysticStandardWebApp {
     let tiltDeg = 0;
 
     if (draw.phase === "lineArt") {
-      this.audio.startDrawingLoop("sketch");
+      this.audio.startDrawingLoop();
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(160, draw.lineArtDurationMs));
       const prevP = draw.lastPhaseProgress;
-      const steps = 6;
+      const steps = 3;
 
       for (let s = 1; s <= steps; s++) {
         const u = prevP + ((p - prevP) * s) / steps;
@@ -1018,7 +1056,7 @@ class MysticStandardWebApp {
         const flick = u * 38.0;
         const sxNorm = Math.max(0.06, Math.min(0.94, basePt.x + Math.cos(flick) * 0.032));
         const syNorm = Math.max(0.06, Math.min(0.94, basePt.y + Math.sin(flick * 1.35) * 0.026));
-        const brushR = ((28 + (1 - u) * 14) / 380) * pw;
+        const brushR = ((30 + (1 - u) * 14) / 380) * pw;
 
         stampBrushCircle(rCtx, draw.processed.lineArtCanvas, sxNorm * pw, syNorm * ph, brushR);
 
@@ -1036,10 +1074,10 @@ class MysticStandardWebApp {
         draw.lastPhaseProgress = 0;
       }
     } else if (draw.phase === "shading") {
-      this.audio.startDrawingLoop("sketch");
+      this.audio.startDrawingLoop();
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(240, draw.shadingDurationMs));
       const prevP = draw.lastPhaseProgress;
-      const steps = 7;
+      const steps = 3;
 
       for (let s = 1; s <= steps; s++) {
         const u = prevP + ((p - prevP) * s) / steps;
@@ -1049,7 +1087,7 @@ class MysticStandardWebApp {
         const amp = (1 - u * 0.35) * 0.044;
         const sxNorm = Math.max(0.06, Math.min(0.94, basePt.x + Math.cos(flick) * amp));
         const syNorm = Math.max(0.06, Math.min(0.94, basePt.y + Math.sin(flick * 1.35) * amp * 0.85));
-        const brushR = ((40 + (1 - u) * 20) / 380) * pw;
+        const brushR = ((44 + (1 - u) * 20) / 380) * pw;
 
         stampBrushCircle(rCtx, draw.processed.sketchCanvas, sxNorm * pw, syNorm * ph, brushR);
 
@@ -1079,7 +1117,7 @@ class MysticStandardWebApp {
         draw.lastPhaseProgress = 0;
       }
     } else if (draw.phase === "framing") {
-      this.audio.startDrawingLoop("sketch");
+      this.audio.startDrawingLoop();
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.ringDurationMs));
       const angle = -Math.PI * 0.5 + Math.PI * 2 * p;
       const radius = 0.425;
@@ -1094,8 +1132,7 @@ class MysticStandardWebApp {
         draw.phaseElapsedMs = 0;
       }
     } else if (draw.phase === "writingThanks") {
-      // Hand writes "¡Gracias ;D" centered cleanly below the portrait (never clipped in full screen)
-      this.audio.startDrawingLoop("signature");
+      this.audio.startDrawingLoop();
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.thanksDurationMs));
       draw.thanksProgress = p;
       const thanksW = Math.min(box.w * 0.58, 120);
@@ -1109,7 +1146,7 @@ class MysticStandardWebApp {
         draw.phaseElapsedMs = 0;
       }
     } else if (draw.phase === "writingName") {
-      this.audio.startDrawingLoop("signature");
+      this.audio.startDrawingLoop();
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(140, draw.signatureDurationMs));
       draw.signatureProgress = p;
 
@@ -1121,7 +1158,7 @@ class MysticStandardWebApp {
       tiltDeg = Math.sin(p * 26.0) * 2.5;
 
       if (p >= 1) {
-        this.completedSlots.push({
+        const finishedSlot = {
           job: draw.job,
           isGift: draw.isGift,
           isRank4to10: draw.isRank4to10,
@@ -1129,7 +1166,22 @@ class MysticStandardWebApp {
           placement: draw.placement,
           portraitCanvas: draw.processed.sketchCanvas,
           hasRing: draw.hasRingStage
-        });
+        };
+        this.completedSlots.push(finishedSlot);
+        // Bake finished portrait ONCE onto static completedLayerCanvas so future frames are instant
+        this._drawPortraitSlot(
+          this.completedLayerCtx,
+          finishedSlot.portraitCanvas,
+          finishedSlot.job,
+          finishedSlot.isGift,
+          box,
+          1,
+          finishedSlot.hasRing ? 1 : 0,
+          finishedSlot.isRank4to10,
+          finishedSlot.isTop3Reward,
+          1
+        );
+
         if (draw.isGift && !draw.isTop3Reward) {
           this.domain.markGiftPortraitFinished(draw.job.key, draw.job.tier.key);
         }
@@ -1137,7 +1189,7 @@ class MysticStandardWebApp {
         this.audio.stopDrawingLoop();
         this._hideArtistHand();
         this._redrawSheet();
-        this.holdUntilMs = now + (draw.isRank4to10 ? 450 : this.domain.getEffectiveHoldMs(draw.job.tier.key));
+        this.holdUntilMs = now + (draw.isRank4to10 ? 320 : (draw.isGift ? this.domain.getEffectiveHoldMs(draw.job.tier.key) : 220));
         if (this.domain.checkReleaseRecapHold(false)) {
           this._updateTimerUI();
         }
@@ -1155,38 +1207,30 @@ class MysticStandardWebApp {
     const ctx = this.paperCtx;
     ctx.clearRect(0, 0, sheetW, sheetH);
 
-    // Glowing tier inner frame around parchment during dedicated gift / Top #1-#3 portraits
+    // 1. Blit pre-baked completed portraits in a single GPU draw call (no per-frame re-rendering!)
+    if (this.completedSlots.length > 0 && this.completedLayerCanvas.width > 0) {
+      ctx.drawImage(this.completedLayerCanvas, 0, 0, sheetW, sheetH);
+    }
+
+    // 2. Tier inner frame around parchment during dedicated gift / Top #1-#3 portraits (no slow shadowBlur)
     const activeTier = this.activeDraw?.isGift
       ? this.activeDraw.job.tier
       : (this.sheetMode === "gift" && this.completedSlots[0]?.isGift ? this.completedSlots[0].job.tier : null);
 
     if (activeTier) {
       ctx.save();
+      ctx.strokeStyle = hexToRgba(activeTier.ringGlow, 0.32);
+      ctx.lineWidth = 6;
+      roundRectPath(ctx, 7, 7, sheetW - 14, sheetH - 14, 8);
+      ctx.stroke();
       ctx.strokeStyle = activeTier.ringGlow;
-      ctx.lineWidth = activeTier.key === "superBig" ? 3.0 : 2.2;
-      ctx.shadowColor = activeTier.ringGlow;
-      ctx.shadowBlur = 10;
+      ctx.lineWidth = activeTier.key === "superBig" ? 2.6 : 2.0;
       roundRectPath(ctx, 7, 7, sheetW - 14, sheetH - 14, 8);
       ctx.stroke();
       ctx.restore();
     }
 
-    for (const slot of this.completedSlots) {
-      const box = this._slotToPixels(slot.placement, sheetW, sheetH);
-      this._drawPortraitSlot(
-        ctx,
-        slot.portraitCanvas,
-        slot.job,
-        slot.isGift,
-        box,
-        1,
-        slot.hasRing ? 1 : 0,
-        slot.isRank4to10,
-        slot.isTop3Reward,
-        1
-      );
-    }
-
+    // 3. Draw ONLY the active in-progress portrait on top
     if (this.activeDraw) {
       const box = this._slotToPixels(this.activeDraw.placement, sheetW, sheetH);
       this._drawPortraitSlot(
@@ -1203,7 +1247,7 @@ class MysticStandardWebApp {
       );
     }
 
-    // Purple "TOP #4 – #10" pill header when drawing the round-end Rank #4..#10 color sheet
+    // 4. Purple "TOP #4 – #10" pill header when drawing the round-end Rank #4..#10 color sheet
     if (this.sheetMode === "rank4to10") {
       ctx.save();
       const text = "TOP #4 – #10";
@@ -1211,10 +1255,7 @@ class MysticStandardWebApp {
       const tw = ctx.measureText(text).width + 18;
       const px = (sheetW - tw) * 0.5;
       const py = 9;
-      const grad = ctx.createLinearGradient(px, py, px + tw, py + 18);
-      grad.addColorStop(0, "#d946ef");
-      grad.addColorStop(1, "#7e22ce");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = "#9333ea";
       roundRectPath(ctx, px, py, tw, 18, 999);
       ctx.fill();
       ctx.strokeStyle = "#f5d0fe";
@@ -1242,24 +1283,20 @@ class MysticStandardWebApp {
   ) {
     ctx.save();
 
-    // 1. Generous rounded-square outer frame (larger than the inner glowing circle)
-    ctx.save();
+    // 1. Generous rounded-square outer frame (fast GPU stroke, zero slow iOS shadowBlur!)
     const glowHex = isRank4to10 ? "#d946ef" : (isGift ? job.tier.ringGlow : null);
-    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.38) : "rgba(120, 100, 75, 0.24)";
-    ctx.lineWidth = isGift ? 5 : 3;
-    ctx.shadowColor = glowHex || "rgba(120, 100, 75, 0.24)";
-    ctx.shadowBlur = isGift ? 10 : 5;
+    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.42) : "rgba(120, 100, 75, 0.24)";
+    ctx.lineWidth = isGift ? 4.5 : 2.5;
     roundRectPath(ctx, box.x + box.w * 0.02, box.y + box.h * 0.02, box.w * 0.96, box.h * 0.96, box.w * 0.14);
     ctx.stroke();
-    ctx.restore();
 
-    // 2. Portrait blended onto parchment paper with multiply blend mode
+    // 2. Portrait drawn with GPU-accelerated source-over (avoids iOS multiply CPU readback freeze!)
     ctx.save();
-    ctx.globalCompositeOperation = "multiply";
+    ctx.globalAlpha = 0.93;
     ctx.drawImage(sourceCanvas, box.x, box.y, box.w, box.h);
     ctx.restore();
 
-    // 3. Clockwise glowing circle frame neatly nested INSIDE the rounded square
+    // 3. Clockwise glowing circle frame neatly nested INSIDE the rounded square (layered fast strokes, no shadowBlur)
     if (isGift && job.tier.key !== "small" && frameProgress > 0) {
       const cx = box.x + box.w * 0.5;
       const cy = box.y + box.h * 0.5;
@@ -1270,11 +1307,12 @@ class MysticStandardWebApp {
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, rad, startAngle, endAngle);
-      ctx.strokeStyle = job.tier.ringGlow;
-      ctx.lineWidth = 2.4;
       ctx.lineCap = "round";
-      ctx.shadowColor = job.tier.ringGlow;
-      ctx.shadowBlur = 8;
+      ctx.strokeStyle = hexToRgba(job.tier.ringGlow, 0.35);
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.strokeStyle = job.tier.ringGlow;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.restore();
     }
@@ -1384,8 +1422,8 @@ class MysticStandardWebApp {
    * (matches ArtistHandOverlayView in OverlayWindowView.swift).
    */
   _positionArtistHand(canvasX, canvasY, tiltDeg = 0) {
-    const stageRect = this.stageEl.getBoundingClientRect();
-    const canvasRect = this.paperCanvas.getBoundingClientRect();
+    const stageRect = this.cachedStageRect || this.stageEl.getBoundingClientRect();
+    const canvasRect = this.cachedCanvasRect || this.paperCanvas.getBoundingClientRect();
     if (stageRect.width <= 0 || canvasRect.width <= 0) return;
 
     const targetX = canvasRect.left - stageRect.left + canvasX;
@@ -1457,6 +1495,13 @@ class MysticStandardWebApp {
 
       this._updateJoinCues(now);
       this._updateRankingAutoScroll(dtMs, now);
+
+      // Flush ranking DOM updates at most once every 350ms so bursts of likes/joins never stutter iPhone Safari
+      if (this.rankingDirty && now - this.lastRankingRenderMs >= 350) {
+        this.rankingDirty = false;
+        this.lastRankingRenderMs = now;
+        this._renderRanking();
+      }
 
       if (!this.isPaused) {
         // Tick 03:00 countdown timer when connected; trigger Top #1–#3 + Rank #4–#10 recap at 00:00

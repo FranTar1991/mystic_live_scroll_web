@@ -92,14 +92,22 @@ export class AudioController {
     return promise;
   }
 
-  startDrawingLoop(mode = "sketch") {
+  startDrawingLoop() {
     if (!this.unlocked || !this.ctx) return;
-    const key = mode === "signature" ? "writing" : "pencil";
-    if (this.activeLoopMode === key && this.activeLoopSource) return;
+    // Use one continuous, smoothly faded pencil loop across portrait + signature (no abrupt cut/restart!)
+    const key = "pencil";
+    if (this.activeLoopSource && this.activeLoopGain) {
+      try {
+        const now = this.ctx.currentTime;
+        this.activeLoopGain.gain.cancelScheduledValues(now);
+        this.activeLoopGain.gain.setTargetAtTime(this.pencilVolume, now, 0.04);
+      } catch {
+        // ignore
+      }
+      return;
+    }
 
-    this.stopDrawingLoop();
     this.activeLoopMode = key;
-
     const cached = this.bufferCache.get(key);
     if (cached) {
       this._beginLoopNode(key, cached);
@@ -123,7 +131,9 @@ export class AudioController {
       source.loop = true;
 
       const gain = this.ctx.createGain();
-      gain.gain.value = this.pencilVolume;
+      const now = this.ctx.currentTime;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(this.pencilVolume, now + 0.08);
 
       source.connect(gain);
       gain.connect(this.ctx.destination);
@@ -138,22 +148,29 @@ export class AudioController {
 
   stopDrawingLoop() {
     this.activeLoopMode = null;
-    if (this.activeLoopSource) {
+    if (this.activeLoopGain && this.ctx) {
       try {
-        this.activeLoopSource.stop();
-        this.activeLoopSource.disconnect();
+        const now = this.ctx.currentTime;
+        this.activeLoopGain.gain.cancelScheduledValues(now);
+        this.activeLoopGain.gain.setTargetAtTime(0.0001, now, 0.06);
       } catch {
         // ignore
       }
-      this.activeLoopSource = null;
     }
-    if (this.activeLoopGain) {
-      try {
-        this.activeLoopGain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.activeLoopGain = null;
+    const srcToStop = this.activeLoopSource;
+    const gainToDisc = this.activeLoopGain;
+    this.activeLoopSource = null;
+    this.activeLoopGain = null;
+    if (srcToStop) {
+      window.setTimeout(() => {
+        try {
+          srcToStop.stop();
+          srcToStop.disconnect();
+          if (gainToDisc) gainToDisc.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 220);
     }
   }
 
