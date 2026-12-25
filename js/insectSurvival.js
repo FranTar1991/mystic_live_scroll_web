@@ -8,8 +8,11 @@
  * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
  */
 
+import { formatPoints } from "./domain.js?v=35";
+
 const WORLD_W = 1200;
 const WORLD_H = 1800;
+const MAX_LIVE_INSECTS = 100;
 const SPECIES_LIST = ["cockroach", "ant", "beetle", "spider", "earwig"];
 
 const TIER_SKINS = {
@@ -115,7 +118,7 @@ export class InsectSurvivalGame {
     this.pointerLastX = 0;
     this.pointerLastY = 0;
     this.pointerMovedDist = 0;
-    this.pointerHandledHit = false;
+    this.pointerWasMultiTouch = false;
 
     // Focus highlight ring when tapping a user's name in the Ranking
     this.focusedUserKey = null;
@@ -219,8 +222,8 @@ export class InsectSurvivalGame {
 
     if (this.insects.has(entry.key)) return;
 
-    // Cap live insects at 85 for rock-solid iPhone performance
-    if (this.insects.size >= 85) {
+    // Cap live insects at 100 for rock-solid iPhone performance
+    if (this.insects.size >= MAX_LIVE_INSECTS) {
       let lowestKey = null;
       let lowestPts = Infinity;
       for (const k of this.insects.keys()) {
@@ -331,13 +334,13 @@ export class InsectSurvivalGame {
       const pt = this._eventToLocal(e);
       this.activePointers.set(e.pointerId, pt);
 
-      // 2-finger pinch zoom start
+      // 2-finger pinch zoom start (never triggers a hit)
       if (this.activePointers.size === 2) {
         const pts = Array.from(this.activePointers.values());
         this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         this.pinchStartZoom = this.zoom;
         this.activePointerId = null;
-        this.pointerHandledHit = true;
+        this.pointerWasMultiTouch = true;
         return;
       }
 
@@ -349,13 +352,7 @@ export class InsectSurvivalGame {
       this.pointerLastX = pt.x;
       this.pointerLastY = pt.y;
       this.pointerMovedDist = 0;
-      this.pointerHandledHit = false;
-
-      // Immediate responsive squash if the user taps directly on an insect!
-      const hitOccurred = this._tryHitInsectAtScreen(pt.x, pt.y);
-      if (hitOccurred) {
-        this.pointerHandledHit = true;
-      }
+      this.pointerWasMultiTouch = false;
     });
 
     this.canvas.addEventListener("pointermove", (e) => {
@@ -365,6 +362,7 @@ export class InsectSurvivalGame {
 
       // Handle 2-finger pinch zoom
       if (this.activePointers.size === 2) {
+        this.pointerWasMultiTouch = true;
         const pts = Array.from(this.activePointers.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         if (this.pinchStartDist > 12) {
@@ -382,8 +380,8 @@ export class InsectSurvivalGame {
       this.pointerLastX = pt.x;
       this.pointerLastY = pt.y;
 
-      // Pan the virtual camera when dragging across the floor
-      if (!this.pointerHandledHit && this.pointerMovedDist > 6) {
+      // Secure camera panning: dragging across the floor never kills or damages insects
+      if (this.pointerMovedDist > 6) {
         this.camX -= dx / this.zoom;
         this.camY -= dy / this.zoom;
         this._clampCamera();
@@ -391,15 +389,30 @@ export class InsectSurvivalGame {
       }
     });
 
-    const releasePointer = (e) => {
+    this.canvas.addEventListener("pointerup", (e) => {
+      const pt = this._eventToLocal(e);
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointerId === e.pointerId) {
+        const isCleanTap = !this.pointerWasMultiTouch && this.pointerMovedDist <= 10;
+        this.activePointerId = null;
+        if (this.active && !this.exhibitionEntries && isCleanTap) {
+          this._tryHitInsectAtScreen(pt.x, pt.y);
+        }
+      }
+      if (this.activePointers.size === 0) {
+        this.pointerWasMultiTouch = false;
+      }
+    });
+
+    this.canvas.addEventListener("pointercancel", (e) => {
       this.activePointers.delete(e.pointerId);
       if (this.activePointerId === e.pointerId) {
         this.activePointerId = null;
-        this.pointerHandledHit = false;
       }
-    };
-    this.canvas.addEventListener("pointerup", releasePointer);
-    this.canvas.addEventListener("pointercancel", releasePointer);
+      if (this.activePointers.size === 0) {
+        this.pointerWasMultiTouch = false;
+      }
+    });
 
     // Desktop mouse wheel zoom support
     this.canvas.addEventListener("wheel", (e) => {
@@ -433,33 +446,62 @@ export class InsectSurvivalGame {
       const entry = this.domain.participants.get(insect.userKey);
       if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
 
-      const hitR = insect.baseSize * 1.2 + 18 / this.zoom;
+      const s = computeEffectiveSize(insect.baseSize, entry.totalPoints);
+      const bodyHitR = s * 1.22 + 16 / this.zoom;
       const dx = wx - insect.x;
       const dy = wy - insect.y;
-      const dSq = dx * dx + dy * dy;
-      if (dSq <= hitR * hitR && dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestInsect = insect;
+      const bodyDistSq = dx * dx + dy * dy;
+
+      // Also allow tapping directly on the insect's profile picture badge
+      const avR = Math.max(14, Math.min(18, s * 0.72));
+      const avY = insect.y - s - avR * 0.48;
+      const adx = wx - insect.x;
+      const ady = wy - avY;
+      const avHitR = avR + 10 / this.zoom;
+      const avDistSq = adx * adx + ady * ady;
+
+      const hitBody = bodyDistSq <= bodyHitR * bodyHitR;
+      const hitAvatar = avDistSq <= avHitR * avHitR;
+      if (hitBody || hitAvatar) {
+        const effDistSq = Math.min(bodyDistSq, avDistSq);
+        if (effDistSq < bestDistSq) {
+          bestDistSq = effDistSq;
+          bestInsect = insect;
+        }
       }
     }
 
-      if (!bestInsect) {
+    if (!bestInsect) {
       // Near-miss tap startles nearby insects so they scatter realistically!
       this._startleNearbyInsects(wx, wy, 125);
       return false;
     }
 
-    const result = this.domain.applyInsectHit(bestInsect.userKey, 10);
+    // 20-second spawn protection aura also shields the insect from the exterminator!
+    const protectedElapsedMs = performance.now() - (bestInsect.spawnedAtMs || 0);
+    if (protectedElapsedMs < 20000) {
+      const remSec = Math.max(1, Math.ceil((20000 - protectedElapsedMs) / 1000));
+      this.damagePops.push({
+        x: bestInsect.x,
+        y: bestInsect.y - bestInsect.baseSize - 12,
+        text: `🛡️ ${remSec}s`,
+        color: "#67e8f9",
+        life: 0.7
+      });
+      return true;
+    }
+
+    const result = this.domain.applyInsectHit(bestInsect.userKey);
     if (!result.hit) return false;
 
     const tierKey = result.entry?.highestTier || "viewer";
     const skin = TIER_SKINS[tierKey] || TIER_SKINS.viewer;
 
-    // Floating -10 damage popup
+    // Floating scaled damage popup
     this.damagePops.push({
       x: bestInsect.x,
       y: bestInsect.y - bestInsect.baseSize - 10,
-      text: `-${result.actualDamage}`,
+      text: `-${formatPoints(result.actualDamage)}`,
       color: result.eliminated ? "#fde047" : "#f87171",
       life: 0.65
     });
@@ -953,7 +995,7 @@ export class InsectSurvivalGame {
             this.damagePops.push({
               x: pred.x,
               y: pred.y - predSize - 12,
-              text: `+${res.gained} 🍽️`,
+              text: `+${formatPoints(res.gained)} 🍽️`,
               color: "#a3e635",
               life: 0.85
             });
@@ -1053,7 +1095,7 @@ export class InsectSurvivalGame {
     ctx.stroke();
 
     // Live points (= health!) pill directly below avatar
-    const ptsLabel = `${entry.totalPoints}`;
+    const ptsLabel = `${formatPoints(entry.totalPoints)}`;
     ctx.font = "900 9px Outfit, sans-serif";
     const pw = Math.max(20, ctx.measureText(ptsLabel).width + 8);
     const py = avY + avR - 2;
@@ -1228,7 +1270,7 @@ export class InsectSurvivalGame {
       ctx.fillText(safeName, cx, y + ch - 27);
 
       // Points capsule
-      const ptsText = `${item.totalPoints} pts`;
+      const ptsText = `${formatPoints(item.totalPoints)} pts`;
       ctx.font = "900 9.5px Outfit, sans-serif";
       const pw = Math.min(cardW - 12, ctx.measureText(ptsText).width + 14);
       ctx.fillStyle = "rgba(253, 224, 71, 0.16)";
@@ -1287,7 +1329,7 @@ export class InsectSurvivalGame {
 
         ctx.fillStyle = "#fde68a";
         ctx.font = "800 10px Outfit, sans-serif";
-        ctx.fillText(`${item.totalPoints} pts`, textLeft, cy + 7.5);
+        ctx.fillText(`${formatPoints(item.totalPoints)} pts`, textLeft, cy + 7.5);
 
         // Column 4: Cleanly pinned insect specimen on far right
         const insX = padX + contentW - 24;

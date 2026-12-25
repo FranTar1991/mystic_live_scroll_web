@@ -634,22 +634,26 @@ export class StandardScrollDomain {
 
   /**
    * Insect Survival: Single source of truth for Points === Health.
-   * Deducts up to `damage` (default 10) points directly from the participant's live balance.
-   * When points hit 0, immediately marks the participant as eliminated (can respawn after 50 taps).
+   * Uses balanced scaled damage (0.25 pts/tap for 1-pt insects, scaling smoothly with points)
+   * unless a customDamage override is passed.
+   * When points reach 0, immediately marks the participant as eliminated (can respawn after 50 taps).
    */
-  applyInsectHit(userKey, damage = 10) {
+  applyInsectHit(userKey, customDamage = null) {
     const key = String(userKey || "").trim().toLowerCase();
     const entry = this.participants.get(key);
     if (!entry || entry.eliminated || entry.totalPoints <= 0) {
       return { hit: false, actualDamage: 0, remainingPoints: 0, eliminated: true, entry: null };
     }
 
-    const actualDamage = Math.min(entry.totalPoints, Math.max(1, Math.round(damage)));
-    entry.totalPoints = Math.max(0, entry.totalPoints - actualDamage);
+    const baseDamage = customDamage === null
+      ? computeScaledInsectDamage(entry.totalPoints)
+      : Math.max(0.25, Number(customDamage) || 0.25);
+    const actualDamage = roundPoints(Math.min(entry.totalPoints, baseDamage));
+    entry.totalPoints = roundPoints(Math.max(0, entry.totalPoints - actualDamage));
     entry.lastUpdatedAt = Date.now();
 
     let eliminated = false;
-    if (entry.totalPoints <= 0) {
+    if (entry.totalPoints <= 0.001) {
       entry.totalPoints = 0;
       entry.eliminated = true;
       entry.respawnTapsAccum = 0;
@@ -680,8 +684,8 @@ export class StandardScrollDomain {
       return null;
     }
 
-    const gained = Math.max(1, prey.totalPoints);
-    predator.totalPoints += gained;
+    const gained = roundPoints(prey.totalPoints);
+    predator.totalPoints = roundPoints(predator.totalPoints + gained);
     predator.lastUpdatedAt = Date.now();
 
     prey.totalPoints = 0;
@@ -706,6 +710,33 @@ export class StandardScrollDomain {
       rank: idx + 1
     }));
   }
+}
+
+/**
+ * Balanced Insect Survival tap damage curve:
+ * - <= 1 pt: 0.25 dmg/tap (4 taps to eliminate a fresh 1-pt joiner)
+ * - > 1 pt: ~28% of current points per tap, cleanly rounded so taps-to-kill scales smoothly:
+ *   1 pt -> 4 taps | 10 pts -> 11 taps | 100 pts -> 18 taps | 1,000 pts -> 25 taps | 5,000 pts -> 30 taps
+ */
+export function computeScaledInsectDamage(points) {
+  const pts = Number(points) || 0;
+  if (pts <= 1) return 0.25;
+  const raw = pts * 0.28;
+  if (pts <= 10) return Math.max(0.25, Math.round(raw * 4) / 4);
+  if (pts <= 25) return Math.max(0.5, Math.round(raw * 2) / 2);
+  return Math.max(1, Math.round(raw));
+}
+
+export function roundPoints(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+export function formatPoints(num) {
+  const n = Math.max(0, roundPoints(num));
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  if (Number.isInteger(n)) return String(n);
+  return n.toFixed(2).replace(/\.?0+$/, "");
 }
 
 function tierPriority(tierKey) {
