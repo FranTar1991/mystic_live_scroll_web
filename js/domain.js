@@ -386,6 +386,36 @@ export class StandardScrollDomain {
       isPaused
     });
 
+    // Desktop PortraitQueue strategy: if this user ALREADY has a pending gift job in queue,
+    // merge their coins/quantity into that single job and auto-upgrade their tier & priority!
+    const existingIdx = this.giftQueue.findIndex((item) => item.key === entry.key);
+    if (existingIdx !== -1) {
+      const existing = this.giftQueue.splice(existingIdx, 1)[0];
+      existing.coins += safeCoins;
+      existing.repeatCount += safeRepeat;
+      if (entry.avatarUrl) existing.avatarUrl = entry.avatarUrl;
+      if (entry.avatarUrls?.length) existing.avatarUrls = entry.avatarUrls;
+
+      let bestTier = classifyGiftCoins(existing.coins);
+      if (tier.priority > bestTier.priority) bestTier = tier;
+      if (existing.tier.priority > bestTier.priority) bestTier = existing.tier;
+      existing.tier = bestTier;
+
+      if (safeCoins >= (existing.leadGiftCoins || 0)) {
+        existing.leadGiftCoins = safeCoins;
+        existing.giftName = giftName || existing.giftName;
+        if (giftIconUrl) existing.giftIconUrl = giftIconUrl;
+      }
+
+      const insertIdx = this.giftQueue.findIndex((other) => other.coins < existing.coins);
+      if (insertIdx === -1) {
+        this.giftQueue.push(existing);
+      } else {
+        this.giftQueue.splice(insertIdx, 0, existing);
+      }
+      return { entry, job: existing, tier: bestTier, acceptedPortrait: true, merged: true };
+    }
+
     // Enforce desktop GiftPortraitCooldownTracker (7s cooldown for Category 1 "small / Fans")
     const acceptedPortrait = this.giftCooldownTracker.shouldAcceptAndTrack(entry.key, tier.key, now);
 
@@ -397,6 +427,7 @@ export class StandardScrollDomain {
       avatarUrls: entry.avatarUrls,
       tier,
       coins: safeCoins,
+      leadGiftCoins: safeCoins,
       giftName: giftName || "Regalo",
       giftIconUrl: giftIconUrl || "",
       repeatCount: safeRepeat,
@@ -416,7 +447,7 @@ export class StandardScrollDomain {
       }
     }
 
-    return { entry, job, tier, acceptedPortrait };
+    return { entry, job, tier, acceptedPortrait, merged: false };
   }
 
   markGiftPortraitFinished(userKey, categoryKey) {

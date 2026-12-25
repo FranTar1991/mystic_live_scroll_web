@@ -148,19 +148,9 @@ export class AudioController {
   }
 
   /**
-   * Plays ONE clean tier voice callout ONLY when the portrait is actually about to be drawn.
-   * (Category 1 "small / Fans" is silent by default unless enabled; no arrival beep!)
+   * Gift explosion & voice callout sounds are muted for now per user request.
    */
-  playDrawStartSound(tierKey) {
-    if (!this.unlocked) return;
-    if (tierKey === "superBig") {
-      this.playSfx("calloutLegend", 1.0, { interrupt: true });
-    } else if (tierKey === "big") {
-      this.playSfx("calloutSuperVip", 1.0, { interrupt: true });
-    } else if (tierKey === "medium") {
-      this.playSfx("calloutVip", 1.0, { interrupt: true });
-    } else if (tierKey === "small") {
-      this.playSfx("calloutFan", 0.95, { interrupt: true });
-    }
+  playDrawStartSound() {
+    // Intentionally silent for now
   }
 }
