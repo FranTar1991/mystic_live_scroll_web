@@ -206,10 +206,13 @@ export class StandardScrollDomain {
   }
 
   /**
-   * Triggered when the 03:00 round timer expires:
+   * Triggered when the 03:00 round timer expires (exact port of LiveScrollEngine.resetRound):
    * - Queues Top #1, #2, #3 full-sheet color showcase rewards
    * - Queues Ranks #4..#10 shared multi-portrait color sheet
-   * - Holds the timer until recap finishes, then starts the next 03:00 round
+   * - Removes non-interacting viewers (likes=0, comments=0, gifts=0, points<=1) from the ranking
+   * - Carries over actively interacting viewers reset to 1 pt (if they don't interact in the
+   *   next round, they'll be removed on the following reset; if anyone interacts via comment,
+   *   taps/likes, or gifts, they are immediately added back!)
    */
   triggerRoundEndRecap() {
     const ranked = this.getRankedParticipants();
@@ -244,8 +247,28 @@ export class StandardScrollDomain {
       }
     }
 
-    // Reset leaderboard scores for the next 03:00 round
-    this.participants.clear();
+    // Carry over only actively interacting viewers (reset to 1 pt); remove all non-interacting viewers
+    const carriedOver = new Map();
+    for (const p of ranked) {
+      const didInteract = p.likes > 0 || p.comments > 0 || p.gifts > 0 || p.totalPoints > 1;
+      if (!didInteract) continue;
+      carriedOver.set(p.key, {
+        key: p.key,
+        username: p.username,
+        avatarUrl: p.avatarUrl,
+        avatarUrls: p.avatarUrls || [],
+        totalCoins: 0,
+        totalPoints: 1,
+        likes: 0,
+        comments: 0,
+        gifts: 0,
+        highestTier: "viewer",
+        joinedAt: now,
+        lastUpdatedAt: now
+      });
+    }
+
+    this.participants = carriedOver;
     this.totalLikes = 0;
     this.totalComments = 0;
     if (!this.recapHold) {
@@ -286,6 +309,9 @@ export class StandardScrollDomain {
         avatarUrls: safeUrls.length > 0 ? safeUrls : (avatarUrl ? [avatarUrl] : []),
         totalCoins: 0,
         totalPoints: 0,
+        likes: 0,
+        comments: 0,
+        gifts: 0,
         highestTier: "viewer",
         joinedAt: now,
         lastUpdatedAt: now
@@ -308,6 +334,8 @@ export class StandardScrollDomain {
     const isFreshJoin = now - lastJoin > 25000;
     if (isFreshJoin) {
       this.recentJoinCooldown.set(entry.key, now);
+      // Matches desktop RankingRules.pointsPerJoin = 1
+      entry.totalPoints += 1;
     }
 
     let queued = false;
@@ -346,6 +374,7 @@ export class StandardScrollDomain {
 
     const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (entry) {
+      entry.likes += safeDelta;
       entry.totalPoints += Math.max(1, Math.round(safeDelta * 0.25));
     }
     return { entry, totalLikes: this.totalLikes };
@@ -355,6 +384,7 @@ export class StandardScrollDomain {
     this.totalComments += 1;
     const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (entry) {
+      entry.comments += 1;
       entry.totalPoints += 2;
     }
     return { entry, totalComments: this.totalComments };
@@ -369,6 +399,7 @@ export class StandardScrollDomain {
     const safeRepeat = Math.max(1, Number(repeatCount) || 1);
     const tier = classifyGiftCoins(safeCoins);
 
+    entry.gifts += safeRepeat;
     entry.totalCoins += safeCoins;
     entry.totalPoints += safeCoins * 10;
     if (tierPriority(tier.key) > tierPriority(entry.highestTier)) {
@@ -573,14 +604,13 @@ export class StandardScrollDomain {
   }
 
   /**
-   * Returns strictly unique ranked list: #1, #2, #3...
+   * Returns strictly unique ranked list: #1, #2, #3... (only participants with points > 0, matching desktop)
    */
   getRankedParticipants() {
-    const list = Array.from(this.participants.values());
+    const list = Array.from(this.participants.values()).filter((p) => p.totalPoints > 0);
     list.sort((a, b) => {
       if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-      if (b.totalCoins !== a.totalCoins) return b.totalCoins - a.totalCoins;
-      return a.joinedAt - b.joinedAt;
+      return a.lastUpdatedAt - b.lastUpdatedAt;
     });
     return list.map((item, idx) => ({
       ...item,

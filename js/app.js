@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=12";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=12";
-import { EulerTikTokClient } from "./eulerClient.js?v=12";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=12";
-import { AudioController } from "./audio.js?v=12";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=12";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=15";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=15";
+import { EulerTikTokClient } from "./eulerClient.js?v=15";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=15";
+import { AudioController } from "./audio.js?v=15";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=15";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -1292,8 +1292,7 @@ class MysticStandardWebApp {
 function renderRankingRowHtml(p) {
   const topCls = p.rank <= 3 ? `rank-top-${p.rank}` : (p.rank <= 10 ? "rank-top-10" : "");
   const rankLabel = p.rank === 1 ? "🥇" : p.rank === 2 ? "🥈" : p.rank === 3 ? "🥉" : `#${p.rank}`;
-  const ptsText = p.totalPoints > 0 ? `${formatCompactCount(p.totalPoints)} pts` : "En vivo";
-  const metaCls = p.totalPoints > 0 ? "rank-meta" : "rank-meta viewer-only";
+  const ptsText = `${formatCompactCount(p.totalPoints)} pts`;
   const avatarHtml = p.avatarUrl
     ? `<img class="rank-avatar" src="${escapeAttr(p.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
     : `<span class="rank-avatar-initial">${escapeHtml(p.username.slice(0, 1).toUpperCase())}</span>`;
@@ -1303,7 +1302,7 @@ function renderRankingRowHtml(p) {
       ${avatarHtml}
       <div class="rank-info">
         <span class="rank-name">${escapeHtml(p.username)}</span>
-        <span class="${metaCls}">${ptsText}</span>
+        <span class="rank-meta">${ptsText}</span>
       </div>
     </li>
   `;

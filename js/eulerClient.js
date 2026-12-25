@@ -21,8 +21,9 @@ export class EulerTikTokClient {
     this.reconnectTimer = null;
     this.reconnectAttempts = 0;
 
-    // Coalesce TikTok streak/combo gifts before emitting
+    // Exact desktop tiktok-worker.mjs streak/combo coalescing + late repeatEnd dedup
     this.pendingCombos = new Map();
+    this.flushedComboKeys = new Map();
   }
 
   get isConnected() {
@@ -247,7 +248,14 @@ export class EulerTikTokClient {
     if (!user.username) return;
 
     const giftDetails = msg.giftDetails || msg.gift || msg.extendedGiftInfo || {};
-    const giftType = Number(giftDetails.giftType ?? msg.giftType ?? 0);
+    const giftType = Number(msg.giftType ?? giftDetails.giftType ?? giftDetails.type ?? 0);
+    const isCombo =
+      giftType === 1 ||
+      giftDetails.combo === true ||
+      msg.combo === true ||
+      Boolean(msg.groupId && msg.repeatEnd !== undefined);
+    const repeatEnd = Boolean(msg.repeatEnd === 1 || msg.repeatEnd === true);
+
     const giftId = String(msg.giftId ?? giftDetails.id ?? giftDetails.giftId ?? "gift");
     const giftName = String(
       giftDetails.giftName || giftDetails.name || msg.giftName || msg.extendedGiftInfo?.name || "Regalo"
@@ -262,70 +270,66 @@ export class EulerTikTokClient {
       firstUrl(giftDetails.giftPictureUrl) ||
       firstUrl(msg.giftPictureUrl) ||
       "";
-    const unitCoins = Number(
-      giftDetails.diamondCount ?? msg.diamondCount ?? msg.coins ?? 1
-    );
-    const repeatCount = Math.max(1, Number(msg.repeatCount ?? msg.combo ?? 1));
-    const repeatEnd = Boolean(msg.repeatEnd === 1 || msg.repeatEnd === true);
+    const unitCoins = resolveUnitCoins(msg, giftDetails);
+    const repeatCount = Math.max(1, Number(msg.repeatCount) || Number(msg.comboCount) || 1);
 
-    if (giftType !== 1) {
-      this.onGift({
-        username: user.username,
-        avatarUrl: user.avatarUrl,
-        avatarUrls: user.avatarUrls,
-        giftName,
-        giftIconUrl,
-        repeatCount,
-        coins: Math.max(1, unitCoins * repeatCount)
-      });
+    const payload = {
+      username: user.username,
+      avatarUrl: user.avatarUrl,
+      avatarUrls: user.avatarUrls,
+      giftName,
+      giftIconUrl,
+      repeatCount,
+      coins: Math.max(1, unitCoins * repeatCount)
+    };
+
+    const groupId = msg.groupId ? String(msg.groupId) : "";
+    const comboKey = `${user.username.toLowerCase()}|${giftId || giftName}|${groupId}`;
+    const now = Date.now();
+
+    if (this.flushedComboKeys.size > 200) {
+      for (const [k, ts] of this.flushedComboKeys.entries()) {
+        if (now - ts > 8000) this.flushedComboKeys.delete(k);
+      }
+    }
+
+    // Mid-streak packet: coalesce until repeatEnd or 1800ms idle failsafe (exact desktop logic)
+    if (isCombo && !repeatEnd) {
+      const existing = this.pendingCombos.get(comboKey);
+      if (existing) {
+        window.clearTimeout(existing.timer);
+      }
+      const mergedPayload = {
+        ...payload,
+        avatarUrl: payload.avatarUrl || (existing ? existing.payload.avatarUrl : ""),
+        avatarUrls: payload.avatarUrls.length > 0 ? payload.avatarUrls : (existing ? existing.payload.avatarUrls : []),
+        giftIconUrl: payload.giftIconUrl || (existing ? existing.payload.giftIconUrl : ""),
+        repeatCount: Math.max(payload.repeatCount, existing ? existing.payload.repeatCount : 1),
+        coins: Math.max(payload.coins, existing ? existing.payload.coins : 1)
+      };
+      const timer = window.setTimeout(() => {
+        this.pendingCombos.delete(comboKey);
+        this.flushedComboKeys.set(comboKey, Date.now());
+        this.onGift(mergedPayload);
+      }, 1800);
+      this.pendingCombos.set(comboKey, { timer, payload: mergedPayload });
       return;
     }
 
-    const comboKey = `${user.username.toLowerCase()}::${giftId}`;
-    const prev = this.pendingCombos.get(comboKey);
-    if (prev && prev.timer) {
-      window.clearTimeout(prev.timer);
-    }
-
-    const record = {
-      username: user.username,
-      avatarUrl: user.avatarUrl || (prev ? prev.avatarUrl : ""),
-      avatarUrls: user.avatarUrls.length > 0 ? user.avatarUrls : (prev ? prev.avatarUrls : []),
-      giftName,
-      giftIconUrl: giftIconUrl || (prev ? prev.giftIconUrl : ""),
-      repeatCount: Math.max(repeatCount, prev ? prev.repeatCount : 1),
-      unitCoins: Math.max(1, unitCoins),
-      timer: null
-    };
-
-    if (repeatEnd) {
-      this.pendingCombos.delete(comboKey);
-      this.onGift({
-        username: record.username,
-        avatarUrl: record.avatarUrl,
-        avatarUrls: record.avatarUrls,
-        giftName: record.giftName,
-        giftIconUrl: record.giftIconUrl,
-        repeatCount: record.repeatCount,
-        coins: Math.max(1, record.unitCoins * record.repeatCount)
-      });
-    } else {
-      record.timer = window.setTimeout(() => {
-        const latest = this.pendingCombos.get(comboKey);
-        if (!latest) return;
+    // Streak-end packet: flush immediately, or skip if already emitted by timeout failsafe
+    if (isCombo && repeatEnd) {
+      const existing = this.pendingCombos.get(comboKey);
+      if (existing) {
+        window.clearTimeout(existing.timer);
         this.pendingCombos.delete(comboKey);
-        this.onGift({
-          username: latest.username,
-          avatarUrl: latest.avatarUrl,
-          avatarUrls: latest.avatarUrls,
-          giftName: latest.giftName,
-          giftIconUrl: latest.giftIconUrl,
-          repeatCount: latest.repeatCount,
-          coins: Math.max(1, latest.unitCoins * latest.repeatCount)
-        });
-      }, 2200);
-      this.pendingCombos.set(comboKey, record);
+      } else if (this.flushedComboKeys.has(comboKey) && now - this.flushedComboKeys.get(comboKey) < 6000) {
+        // Already emitted via timeout failsafe; skip duplicate late repeatEnd
+        return;
+      }
+      this.flushedComboKeys.set(comboKey, now);
     }
+
+    this.onGift(payload);
   }
 
   _flushAllPendingCombos() {
@@ -333,7 +337,26 @@ export class EulerTikTokClient {
       if (item.timer) window.clearTimeout(item.timer);
       this.pendingCombos.delete(key);
     }
+    this.flushedComboKeys.clear();
   }
+}
+
+function resolveUnitCoins(msg, details) {
+  const candidates = [
+    details.diamondCount,
+    details.diamond_count,
+    msg.diamondCount,
+    msg.diamond_count,
+    msg.giftInfo?.diamondCount,
+    msg.gift?.diamondCount,
+    msg.extendedGiftInfo?.diamondCount,
+    msg.coins
+  ];
+  for (const val of candidates) {
+    const n = Number(val);
+    if (Number.isFinite(n) && n > 0) return Math.round(n);
+  }
+  return 1;
 }
 
 function extractUser(body) {
