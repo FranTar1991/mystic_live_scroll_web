@@ -693,7 +693,9 @@ body {
 }
 
 .stage.spotlight-full .queue-badge,
-.stage.spotlight-partial .queue-badge {
+.stage.spotlight-partial .queue-badge,
+.stage.spotlight-full .join-cue-layer,
+.stage.spotlight-partial .join-cue-layer {
   opacity: 0;
   pointer-events: none;
 }

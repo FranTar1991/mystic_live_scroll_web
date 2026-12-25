@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=10";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=10";
-import { EulerTikTokClient } from "./eulerClient.js?v=10";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=10";
-import { AudioController } from "./audio.js?v=10";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=10";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=11";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=11";
+import { EulerTikTokClient } from "./eulerClient.js?v=11";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=11";
+import { AudioController } from "./audio.js?v=11";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=11";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -404,9 +404,19 @@ class MysticStandardWebApp {
     this.spotlightMode = mode;
     this.stageEl.classList.toggle("spotlight-full", mode === "full");
     this.stageEl.classList.toggle("spotlight-partial", mode === "partial");
-    // Re-sync canvas resolution immediately and after layout transition
+    // Immediately clear any flying join-cue bubbles when entering spotlight/Top 3 showcase
+    if (mode !== "none") {
+      this._clearJoinCues();
+    }
     this._resizeCanvas();
     window.setTimeout(() => this._resizeCanvas(), 380);
+  }
+
+  _clearJoinCues() {
+    for (const cue of this.activeJoinCues) {
+      cue.el.remove();
+    }
+    this.activeJoinCues = [];
   }
 
   /* =========================================================
@@ -501,7 +511,8 @@ class MysticStandardWebApp {
      JOIN CUE ARCING BUBBLES -> LAND ON RANKING
      ========================================================= */
   _spawnJoinCue(username, avatarUrl) {
-    if (this.activeJoinCues.length >= 6) return;
+    // Do not show incoming viewer bubbles during Top #1-#3 showcase or gift spotlight
+    if (this.spotlightMode !== "none" || this.activeJoinCues.length >= 6) return;
 
     const stageRect = this.stageEl.getBoundingClientRect();
     const rankRect = this.rankingPanelEl.getBoundingClientRect();
@@ -662,13 +673,13 @@ class MysticStandardWebApp {
         } else {
           this.sheetMode = "gift";
         }
-        const side = Math.min(sheetW * 0.84, sheetH * 0.62);
+        const side = Math.min(sheetW * 0.80, sheetH * 0.58);
         const normW = side / sheetW;
         const normH = side / sheetH;
         const sigH = Math.max(0.08, (side * 0.22) / sheetH);
         placement = {
           normCenterX: 0.5,
-          normCenterY: 0.45,
+          normCenterY: 0.42,
           normWidth: normW,
           normPortraitHeight: normH,
           normSignatureHeight: sigH
@@ -720,18 +731,13 @@ class MysticStandardWebApp {
         this._triggerDrawImpactFlash();
       }
 
-      const [processed, giftImg] = await Promise.all([
-        preparePortraitSketch({
-          avatarUrl: job.avatarUrl,
-          avatarUrls: job.avatarUrls,
-          username: job.username,
-          isColor: isColorPortrait,
-          size: isDedicatedColor ? 380 : 280
-        }),
-        isDedicatedColor && !isTop3Reward
-          ? loadGiftIconImage(job.giftIconUrl, job.giftName)
-          : Promise.resolve(null)
-      ]);
+      const processed = await preparePortraitSketch({
+        avatarUrl: job.avatarUrl,
+        avatarUrls: job.avatarUrls,
+        username: job.username,
+        isColor: isColorPortrait,
+        size: isDedicatedColor ? 380 : 280
+      });
 
       const revealCanvas = document.createElement("canvas");
       revealCanvas.width = processed.width;
@@ -744,7 +750,6 @@ class MysticStandardWebApp {
       const hasRingStage = isDedicatedColor && job.tier.key !== "small";
       const stage2BaseMs = (job.tier.key === "small" && isSmallGiftRush) ? 1200 : job.tier.revealMs;
 
-      const hasGiftNoteStage = isDedicatedColor;
       const hasThanksStage = isDedicatedColor && !isTop3Reward;
 
       this.activeDraw = {
@@ -752,7 +757,6 @@ class MysticStandardWebApp {
         isGift: isDedicatedColor,
         isRank4to10,
         isTop3Reward,
-        giftImg,
         placement,
         processed,
         revealCanvas,
@@ -763,15 +767,12 @@ class MysticStandardWebApp {
         lineArtDurationMs: hasLineArtStage ? Math.max(160, Math.round(1050 / effSpeed)) : 0,
         shadingDurationMs: Math.max(240, Math.round(stage2BaseMs / effSpeed)),
         ringDurationMs: hasRingStage ? Math.max(110, Math.round(460 / effSpeed)) : 0,
-        giftIconDurationMs: hasGiftNoteStage ? Math.max(120, Math.round(380 / effSpeed)) : 0,
         thanksDurationMs: hasThanksStage ? Math.max(120, Math.round(420 / effSpeed)) : 0,
         signatureDurationMs: Math.max(140, Math.round(780 / effSpeed)),
         hasLineArtStage,
         hasRingStage,
-        hasGiftNoteStage,
         hasThanksStage,
         frameProgress: 0,
-        giftIconProgress: 0,
         thanksProgress: 0,
         signatureProgress: 0,
         handTiltDeg: 0
@@ -865,7 +866,7 @@ class MysticStandardWebApp {
         rCtx.drawImage(draw.processed.sketchCanvas, 0, 0);
         draw.phase = draw.hasRingStage
           ? "framing"
-          : (draw.hasGiftNoteStage ? "giftIcon" : "writingName");
+          : (draw.hasThanksStage ? "writingThanks" : "writingName");
         draw.phaseElapsedMs = 0;
         draw.lastPhaseProgress = 0;
       }
@@ -881,35 +882,17 @@ class MysticStandardWebApp {
 
       if (p >= 1) {
         draw.frameProgress = 1;
-        draw.phase = draw.hasGiftNoteStage ? "giftIcon" : "writingName";
-        draw.phaseElapsedMs = 0;
-      }
-    } else if (draw.phase === "giftIcon") {
-      // Hand sketches the bottom-right Gift Icon circle right under the pencil tip
-      this.audio.startDrawingLoop("sketch");
-      const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.giftIconDurationMs));
-      draw.giftIconProgress = p;
-      const note = computeGiftNoteGeometry(box);
-      const angle = -Math.PI * 0.5 + Math.PI * 2.5 * p;
-      const r = note.size * (0.42 - p * 0.14);
-      tipX = note.cx + Math.cos(angle) * r;
-      tipY = note.cy + Math.sin(angle) * r;
-      tiltDeg = Math.sin(p * 18.0) * 3.5;
-
-      if (p >= 1) {
-        draw.giftIconProgress = 1;
         draw.phase = draw.hasThanksStage ? "writingThanks" : "writingName";
         draw.phaseElapsedMs = 0;
       }
     } else if (draw.phase === "writingThanks") {
-      // Hand writes "¡Gracias ;D" left-to-right right below the gift icon
+      // Hand writes "¡Gracias ;D" centered cleanly below the portrait (never clipped in full screen)
       this.audio.startDrawingLoop("signature");
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.thanksDurationMs));
       draw.thanksProgress = p;
-      const note = computeGiftNoteGeometry(box);
-      const thanksW = note.size * 1.55;
-      tipX = note.cx - thanksW * 0.5 + thanksW * p;
-      tipY = note.thanksY + Math.sin(p * Math.PI * 7) * 2.2;
+      const thanksW = Math.min(box.w * 0.58, 120);
+      tipX = box.x + (box.w - thanksW) * 0.5 + thanksW * p;
+      tipY = box.thanksY + Math.sin(p * Math.PI * 7) * 2.2;
       tiltDeg = Math.sin(p * 24.0) * 2.4;
 
       if (p >= 1) {
@@ -935,7 +918,6 @@ class MysticStandardWebApp {
           isGift: draw.isGift,
           isRank4to10: draw.isRank4to10,
           isTop3Reward: draw.isTop3Reward,
-          giftImg: draw.giftImg,
           placement: draw.placement,
           portraitCanvas: draw.processed.sketchCanvas,
           hasRing: draw.hasRingStage
@@ -991,10 +973,8 @@ class MysticStandardWebApp {
         box,
         1,
         slot.hasRing ? 1 : 0,
-        slot.giftImg,
         slot.isRank4to10,
         slot.isTop3Reward,
-        1,
         1
       );
     }
@@ -1009,10 +989,8 @@ class MysticStandardWebApp {
         box,
         this.activeDraw.signatureProgress,
         this.activeDraw.frameProgress,
-        this.activeDraw.giftImg,
         this.activeDraw.isRank4to10,
         this.activeDraw.isTop3Reward,
-        this.activeDraw.giftIconProgress,
         this.activeDraw.thanksProgress
       );
     }
@@ -1050,10 +1028,8 @@ class MysticStandardWebApp {
     box,
     signatureProgress,
     frameProgress = 0,
-    giftImg = null,
     isRank4to10 = false,
     isTop3Reward = false,
-    giftIconProgress = 1,
     thanksProgress = 1
   ) {
     ctx.save();
@@ -1095,61 +1071,22 @@ class MysticStandardWebApp {
       ctx.restore();
     }
 
-    // 4. Desktop Gift Sketch Note — progressively drawn in sync with the artist hand!
-    if (isGift && giftIconProgress > 0) {
-      const note = computeGiftNoteGeometry(box);
-      const prog = Math.min(1, giftIconProgress);
-
+    // 4. Handwritten "¡Gracias ;D" centered cleanly below portrait (never clipped in full screen)
+    if (isGift && !isTop3Reward && thanksProgress > 0) {
+      const thanksSize = Math.max(15, Math.min(24, Math.round(box.w * 0.085)));
+      const thanksW = box.w * 0.9;
       ctx.save();
-      ctx.translate(note.cx, note.cy);
-      ctx.rotate((-3.5 * Math.PI) / 180);
-
-      // Reveal gift circle radially in sync with the pencil stroke
-      ctx.save();
+      ctx.font = `700 ${thanksSize}px "Caveat", cursive`;
+      ctx.fillStyle = "#7c2d12";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const clipX = box.x + (box.w - thanksW) * 0.5;
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, note.size * 0.62, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
-      ctx.closePath();
+      ctx.rect(clipX, box.thanksY - thanksSize, thanksW * Math.min(1, thanksProgress), thanksSize * 2);
       ctx.clip();
-
-      ctx.beginPath();
-      ctx.arc(0, 0, note.size * 0.5, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.25)";
-      ctx.shadowBlur = 5;
-      ctx.shadowOffsetY = 2;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = job.tier.ringGlow;
-      ctx.stroke();
-
-      if (giftImg && giftImg.naturalWidth > 0) {
-        const iconSide = note.size * 0.72;
-        ctx.drawImage(giftImg, -iconSide * 0.5, -iconSide * 0.5, iconSide, iconSide);
-      } else {
-        ctx.font = `${Math.round(note.size * 0.5)}px sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(isTop3Reward ? "🏆" : "🎁", 0, 1);
-      }
-      ctx.restore();
-
-      // Handwritten "¡Gracias ;D" below gift icon — drawn in sync by the hand, clear of username!
-      if (!isTop3Reward && thanksProgress > 0) {
-        ctx.font = `700 ${Math.max(12, Math.round(box.w * 0.068))}px "Caveat", cursive`;
-        ctx.fillStyle = "#7c2d12";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        const thanksW = note.size * 1.85;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(-thanksW * 0.5, note.size * 0.48, thanksW * Math.min(1, thanksProgress), 24);
-        ctx.clip();
-        ctx.fillText("¡Gracias ;D", 0, note.size * 0.52);
-        ctx.restore();
-      }
+      ctx.translate(box.x + box.w * 0.5, box.thanksY);
+      ctx.rotate((-2.0 * Math.PI) / 180);
+      ctx.fillText("¡Gracias ;D", 0, 0, box.w * 0.9);
       ctx.restore();
     }
 
@@ -1177,7 +1114,7 @@ class MysticStandardWebApp {
       ctx.restore();
     }
 
-    // 6. TOP #1–#3 badge only for round-end podium rewards (no dark coin pill on normal gifts, matching desktop)
+    // 6. TOP #1–#3 badge only for round-end podium rewards
     if (isTop3Reward && job.rewardRank) {
       const pillText = `🏆 TOP #${job.rewardRank}`;
       ctx.font = "800 11px Outfit, sans-serif";
@@ -1196,9 +1133,9 @@ class MysticStandardWebApp {
       ctx.fillText(pillText, box.x + box.w * 0.5, py + 10.5);
     }
 
-    // 7. Handwritten cursive signature (placed cleanly below gift note so it NEVER overlaps "¡Gracias ;D")
+    // 7. Handwritten cursive signature cleanly below "¡Gracias ;D"
     if (signatureProgress > 0) {
-      const fontSize = isGift ? Math.max(20, Math.round(box.w * 0.13)) : Math.max(12, Math.round(box.w * 0.19));
+      const fontSize = isGift ? Math.max(20, Math.min(34, Math.round(box.w * 0.13))) : Math.max(12, Math.round(box.w * 0.19));
       const nameY = isGift ? box.giftSigY : box.sigY;
       ctx.font = `700 ${fontSize}px "Caveat", cursive`;
       ctx.fillStyle = isRank4to10 ? "#4a1d6e" : (job.tier.sigColor || "#292524");
@@ -1228,10 +1165,10 @@ class MysticStandardWebApp {
     const y = placement.normCenterY * sheetH - h * 0.5;
     const sigH = placement.normSignatureHeight * sheetH;
     const sigY = y + h + Math.max(10, sigH * 0.52);
-    // Dedicated gift portraits push the username cleanly below the bottom-right gift icon & "¡Gracias ;D"
-    const giftNoteSize = Math.max(26, w * 0.25);
-    const giftSigY = Math.min(sheetH - 18, y + h + Math.max(30, giftNoteSize * 0.68));
-    return { x, y, w, h, sigH, sigY, giftSigY };
+    // Dedicated gift layout: "¡Gracias ;D" cleanly below portrait, username cleanly below that (never cut off)
+    const thanksY = Math.min(sheetH - 52, y + h + 18);
+    const giftSigY = Math.min(sheetH - 22, thanksY + 28);
+    return { x, y, w, h, sigH, sigY, thanksY, giftSigY };
   }
 
   /**
@@ -1434,36 +1371,6 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
-}
-
-function computeGiftNoteGeometry(box) {
-  const size = Math.max(26, box.w * 0.25);
-  const cx = box.x + box.w - size * 0.48;
-  const cy = box.y + box.h - size * 0.56;
-  const thanksY = cy + size * 0.62;
-  return { size, cx, cy, thanksY };
-}
-
-function loadGiftIconImage(giftIconUrl, giftName) {
-  const fallbackUri = getGiftSvgDataUri(giftName);
-  const tryLoad = (src) =>
-    new Promise((resolve) => {
-      if (!src) return resolve(null);
-      const img = new Image();
-      img.referrerPolicy = "no-referrer";
-      const t = window.setTimeout(() => resolve(null), 3500);
-      img.onload = () => {
-        window.clearTimeout(t);
-        resolve(img.naturalWidth > 0 ? img : null);
-      };
-      img.onerror = () => {
-        window.clearTimeout(t);
-        resolve(null);
-      };
-      img.src = src;
-    });
-
-  return tryLoad(giftIconUrl).then((img) => img || tryLoad(fallbackUri));
 }
 
 function sleep(ms) {
