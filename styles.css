@@ -408,12 +408,10 @@ body {
   flex-direction: column;
   min-height: 0;
   border-radius: 14px;
-  background: var(--panel-bg);
+  background: rgba(7, 9, 23, 0.93);
   border: 1.3px solid var(--panel-border);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5), inset 0 0 16px rgba(34, 211, 238, 0.1);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
   overflow: hidden;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 .ranking-header {
@@ -950,8 +948,7 @@ body {
   height: auto;
   opacity: 0;
   transform-origin: 5% 82.5%;
-  will-change: transform, opacity;
-  filter: drop-shadow(4px 8px 14px rgba(0, 0, 0, 0.34));
+  will-change: transform;
   transition: opacity 0.18s ease;
 }
 
@@ -1040,11 +1037,9 @@ body {
   z-index: 70;
   border-radius: 18px;
   padding: 14px;
-  background: rgba(13, 12, 26, 0.95);
+  background: rgba(13, 12, 26, 0.96);
   border: 1px solid rgba(168, 85, 247, 0.48);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.72);
   animation: drawerUp 0.22s ease-out;
 }
 
@@ -1281,14 +1276,12 @@ body {
   height: 26px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(5, 7, 18, 0.58);
+  background: rgba(5, 7, 18, 0.72);
   color: rgba(248, 250, 252, 0.9);
   display: grid;
   place-items: center;
   cursor: pointer;
   z-index: 4;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
 }
 
 .camera-flip-btn:active {
@@ -1313,14 +1306,12 @@ body {
   height: 30px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(10, 12, 26, 0.72);
+  background: rgba(10, 12, 26, 0.84);
   color: rgba(248, 250, 252, 0.86);
   display: grid;
   place-items: center;
   cursor: pointer;
   pointer-events: auto;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
   transition: transform 0.14s ease, background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
 }
@@ -1362,7 +1353,7 @@ body {
   height: 40px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(15, 14, 30, 0.88);
+  background: rgba(15, 14, 30, 0.94);
   color: #f8fafc;
   font-family: inherit;
   font-size: 12.5px;
@@ -1372,8 +1363,6 @@ body {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   transition: transform 0.12s ease, background 0.2s ease, border-color 0.2s ease;
 }
 
