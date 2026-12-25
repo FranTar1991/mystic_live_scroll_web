@@ -158,6 +158,8 @@ export class StandardScrollDomain {
     /** @type {Array<object>} */
     this.topGifters = [];
     /** @type {Array<object>} */
+    this.rewardQueue = [];
+    /** @type {Array<object>} */
     this.giftQueue = [];
     /** @type {Array<object>} */
     this.viewerQueue = [];
@@ -170,14 +172,16 @@ export class StandardScrollDomain {
     this.totalLikes = 0;
     this.totalComments = 0;
 
-    // Round countdown timer (03:00 default)
+    // Round countdown timer (03:00 default) + Standard Mode Recap Hold
     this.roundDurationSec = DEFAULT_ROUND_SECONDS;
     this.remainingSeconds = DEFAULT_ROUND_SECONDS;
+    this.recapHold = false;
   }
 
   reset() {
     this.participants.clear();
     this.topGifters = [];
+    this.rewardQueue = [];
     this.giftQueue = [];
     this.viewerQueue = [];
     this.recentJoinCooldown.clear();
@@ -185,13 +189,78 @@ export class StandardScrollDomain {
     this.totalLikes = 0;
     this.totalComments = 0;
     this.remainingSeconds = this.roundDurationSec;
+    this.recapHold = false;
   }
 
+  /**
+   * Ticks the 03:00 countdown timer. Returns true on the exact tick it reaches 00:00.
+   */
   tickTimer(dtSec) {
+    if (this.recapHold) return false;
     this.remainingSeconds -= dtSec;
     if (this.remainingSeconds <= 0) {
+      this.remainingSeconds = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Triggered when the 03:00 round timer expires:
+   * - Queues Top #1, #2, #3 full-sheet color showcase rewards
+   * - Queues Ranks #4..#10 shared multi-portrait color sheet
+   * - Holds the timer until recap finishes, then starts the next 03:00 round
+   */
+  triggerRoundEndRecap() {
+    const ranked = this.getRankedParticipants();
+    const eligible = ranked.slice(0, 10);
+    const now = Date.now();
+
+    if (eligible.length > 0) {
+      this.recapHold = true;
+      for (const p of eligible) {
+        const isTop3 = p.rank <= 3;
+        const rewardTier = isTop3
+          ? (p.rank === 1 ? GIFT_TIERS.superBig : (p.rank === 2 ? GIFT_TIERS.big : GIFT_TIERS.medium))
+          : GIFT_TIERS.small;
+        this.rewardQueue.push({
+          id: `r_${p.rank}_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          key: p.key,
+          username: p.username,
+          avatarUrl: p.avatarUrl,
+          avatarUrls: p.avatarUrls || (p.avatarUrl ? [p.avatarUrl] : []),
+          tier: rewardTier,
+          coins: p.totalCoins,
+          points: p.totalPoints,
+          giftName: isTop3 ? `TOP #${p.rank}` : `TOP #4–#10`,
+          giftIconUrl: "",
+          repeatCount: 1,
+          isRewardJob: true,
+          isTop3Reward: isTop3,
+          isRank4to10Reward: !isTop3,
+          rewardRank: p.rank,
+          createdAt: now
+        });
+      }
+    }
+
+    // Reset leaderboard scores for the next 03:00 round
+    this.participants.clear();
+    this.totalLikes = 0;
+    this.totalComments = 0;
+    if (!this.recapHold) {
       this.remainingSeconds = this.roundDurationSec;
     }
+    return eligible.length;
+  }
+
+  checkReleaseRecapHold(hasActiveRewardDraw) {
+    if (this.recapHold && this.rewardQueue.length === 0 && !hasActiveRewardDraw) {
+      this.recapHold = false;
+      this.remainingSeconds = this.roundDurationSec;
+      return true;
+    }
+    return false;
   }
 
   getFormattedTimer() {
@@ -452,6 +521,10 @@ export class StandardScrollDomain {
   }
 
   popNextJob() {
+    // Round-end Top #1..#10 rewards draw first, then gifts, then free viewers
+    if (this.rewardQueue.length > 0) {
+      return this.rewardQueue.shift();
+    }
     if (this.giftQueue.length > 0) {
       return this.giftQueue.shift();
     }
@@ -463,7 +536,7 @@ export class StandardScrollDomain {
 
   getQueueCounts() {
     return {
-      gifts: this.giftQueue.length,
+      gifts: this.giftQueue.length + this.rewardQueue.length,
       viewers: this.viewerQueue.length
     };
   }

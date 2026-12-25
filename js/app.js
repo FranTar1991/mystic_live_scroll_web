@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=7";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=7";
-import { EulerTikTokClient } from "./eulerClient.js?v=7";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=7";
-import { AudioController } from "./audio.js?v=7";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=7";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=8";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=8";
+import { EulerTikTokClient } from "./eulerClient.js?v=8";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=8";
+import { AudioController } from "./audio.js?v=8";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=8";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -87,11 +87,12 @@ class MysticStandardWebApp {
     this.isBusyStartingJob = false;
 
     // Sheet State
-    this.sheetMode = "empty"; // "empty" | "viewers" | "gift"
+    this.sheetMode = "empty"; // "empty" | "viewers" | "rank4to10" | "gift"
     this.completedSlots = [];
     this.viewerPlacements = [];
     this.activeDraw = null;
     this.holdUntilMs = 0;
+    this.spotlightMode = "none"; // "none" | "partial" | "full"
 
     // Join Cue Bubbles & Shoutout
     this.activeJoinCues = [];
@@ -391,8 +392,8 @@ class MysticStandardWebApp {
   }
 
   _triggerGiftEffects(job, tier) {
-    // Play exact desktop gift explosion + tier sound + Spanish voice callout
-    this.audio.playGiftTierSounds(tier.key);
+    // Play ONE clean arrival impact sound (single-channel queue prevents overlapping clips)
+    this.audio.playGiftArrivalSound(tier.key);
 
     this.giftFlashEl.classList.remove("active");
     void this.giftFlashEl.offsetWidth;
@@ -402,10 +403,16 @@ class MysticStandardWebApp {
     void this.stageEl.offsetWidth;
     this.stageEl.classList.add("shake-impact");
 
+    this._showShoutoutBanner(job, tier);
+  }
+
+  _showShoutoutBanner(job, tier) {
     this.shoutoutBannerEl.className = `shoutout-banner tier-${tier.key}`;
-    this.shoutoutTierEl.textContent = tier.label;
+    this.shoutoutTierEl.textContent = job.isTop3Reward ? `TOP #${job.rewardRank}` : tier.label;
     this.shoutoutUserEl.textContent = job.username;
-    this.shoutoutGiftEl.textContent = `${job.giftName} ×${job.repeatCount} · ${job.coins} 🪙`;
+    this.shoutoutGiftEl.textContent = job.isTop3Reward
+      ? `🏆 Ganador #${job.rewardRank} de la ronda`
+      : `${job.giftName} ×${job.repeatCount} · ${job.coins} 🪙`;
 
     if (this.shoutoutTimer) {
       window.clearTimeout(this.shoutoutTimer);
@@ -413,6 +420,16 @@ class MysticStandardWebApp {
     this.shoutoutTimer = window.setTimeout(() => {
       this.shoutoutBannerEl.classList.add("hidden");
     }, 3400);
+  }
+
+  _setSpotlightMode(mode) {
+    if (this.spotlightMode === mode) return;
+    this.spotlightMode = mode;
+    this.stageEl.classList.toggle("spotlight-full", mode === "full");
+    this.stageEl.classList.toggle("spotlight-partial", mode === "partial");
+    // Re-sync canvas resolution immediately and after layout transition
+    this._resizeCanvas();
+    window.setTimeout(() => this._resizeCanvas(), 380);
   }
 
   /* =========================================================
@@ -625,37 +642,80 @@ class MysticStandardWebApp {
     }
 
     const job = this.domain.popNextJob();
-    if (!job) return;
+    if (!job) {
+      // Return from spotlight cleanly once hold finishes and no spotlight job is next
+      if (this.spotlightMode !== "none") {
+        this._setSpotlightMode("none");
+      }
+      if (this.domain.checkReleaseRecapHold(false)) {
+        this._updateTimerUI();
+      }
+      return;
+    }
 
     this.isBusyStartingJob = true;
     this._updateQueueUI();
     this.canvasIdleHintEl.classList.add("hidden");
 
     try {
+      const isRank4to10 = Boolean(job.isRank4to10Reward);
+      const isTop3Reward = Boolean(job.isTop3Reward);
+      const isDedicatedColor = Boolean(job.tier.isGift && !isRank4to10) || isTop3Reward;
+      const isColorPortrait = isDedicatedColor || isRank4to10;
+
+      // Full-screen spotlight for Super VIP, Leyenda & Top #1-#3; partial spotlight for Estrella/VIP
+      const nextSpotlight =
+        isTop3Reward || job.tier.key === "superBig" || job.tier.key === "big"
+          ? "full"
+          : (job.tier.key === "medium" && !isRank4to10 ? "partial" : "none");
+
+      if (nextSpotlight !== this.spotlightMode) {
+        this._setSpotlightMode(nextSpotlight);
+        await sleep(220);
+        this._resizeCanvas();
+      }
+
       const { width: sheetW, height: sheetH } = this._getCanvasLogicalSize();
       const aspect = sheetH / Math.max(1, sheetW);
-      const isGift = job.tier.isGift;
 
       let placement;
-      if (isGift) {
+      if (isDedicatedColor) {
         if (this.sheetMode !== "empty" || this.completedSlots.length > 0) {
           await this._flipToFreshSheet("gift");
         } else {
           this.sheetMode = "gift";
         }
-        const side = Math.min(sheetW * 0.80, sheetH * 0.58);
+        const side = Math.min(sheetW * 0.84, sheetH * 0.62);
         const normW = side / sheetW;
         const normH = side / sheetH;
         const sigH = Math.max(0.08, (side * 0.22) / sheetH);
         placement = {
           normCenterX: 0.5,
-          normCenterY: 0.46,
+          normCenterY: 0.45,
           normWidth: normW,
           normPortraitHeight: normH,
           normSignatureHeight: sigH
         };
+      } else if (isRank4to10) {
+        // Shared multi-portrait COLOR sheet for round ranks #4..#10
+        if (this.sheetMode !== "rank4to10") {
+          if (this.sheetMode !== "empty" || this.completedSlots.length > 0) {
+            await this._flipToFreshSheet("rank4to10");
+          } else {
+            this.sheetMode = "rank4to10";
+          }
+        }
+        placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect);
+        if (!placement) {
+          await this._flipToFreshSheet("rank4to10");
+          placement = StandardViewerSheetPlanner.nextPlacement([], aspect);
+        }
+        if (placement) {
+          this.viewerPlacements.push(placement);
+        }
       } else {
-        if (this.sheetMode === "gift") {
+        // Shared multi-portrait B&W viewer sheet
+        if (this.sheetMode === "gift" || this.sheetMode === "rank4to10") {
           await this._flipToFreshSheet("viewers");
         } else if (this.sheetMode === "empty") {
           this.sheetMode = "viewers";
@@ -676,13 +736,26 @@ class MysticStandardWebApp {
         return;
       }
 
-      const processed = await preparePortraitSketch({
-        avatarUrl: job.avatarUrl,
-        avatarUrls: job.avatarUrls,
-        username: job.username,
-        isColor: isGift,
-        size: isGift ? 380 : 280
-      });
+      // Play ONE tier voice callout or Top 3 fanfare when drawing starts
+      if (isTop3Reward) {
+        this._showShoutoutBanner(job, job.tier);
+        this.audio.playSfx("fanfare", 0.9);
+      } else if (isDedicatedColor) {
+        this.audio.playTierCallout(job.tier.key);
+      }
+
+      const [processed, giftImg] = await Promise.all([
+        preparePortraitSketch({
+          avatarUrl: job.avatarUrl,
+          avatarUrls: job.avatarUrls,
+          username: job.username,
+          isColor: isColorPortrait,
+          size: isDedicatedColor ? 380 : 280
+        }),
+        isDedicatedColor && !isTop3Reward
+          ? loadGiftIconImage(job.giftIconUrl, job.giftName)
+          : Promise.resolve(null)
+      ]);
 
       const revealCanvas = document.createElement("canvas");
       revealCanvas.width = processed.width;
@@ -690,14 +763,17 @@ class MysticStandardWebApp {
 
       const effSpeed = this.domain.getQueueSpeedBoost();
       const premPending = this.domain.getQueueCounts().gifts;
-      const isSmallGiftRush = job.tier.key === "small" && premPending >= 6;
-      const hasLineArtStage = isGift && !isSmallGiftRush && Boolean(processed.lineArtCanvas);
-      const hasRingStage = isGift && job.tier.key !== "small";
-      const stage2BaseMs = job.tier.key === "small" && isSmallGiftRush ? 1200 : job.tier.revealMs;
+      const isSmallGiftRush = (job.tier.key === "small" && premPending >= 6) || isRank4to10;
+      const hasLineArtStage = isDedicatedColor && !isSmallGiftRush && Boolean(processed.lineArtCanvas);
+      const hasRingStage = isDedicatedColor && job.tier.key !== "small";
+      const stage2BaseMs = (job.tier.key === "small" && isSmallGiftRush) ? 1200 : job.tier.revealMs;
 
       this.activeDraw = {
         job,
-        isGift,
+        isGift: isDedicatedColor,
+        isRank4to10,
+        isTop3Reward,
+        giftImg,
         placement,
         processed,
         revealCanvas,
@@ -836,18 +912,24 @@ class MysticStandardWebApp {
         this.completedSlots.push({
           job: draw.job,
           isGift: draw.isGift,
+          isRank4to10: draw.isRank4to10,
+          isTop3Reward: draw.isTop3Reward,
+          giftImg: draw.giftImg,
           placement: draw.placement,
           portraitCanvas: draw.processed.sketchCanvas,
           hasRing: draw.hasRingStage
         });
-        if (draw.isGift) {
+        if (draw.isGift && !draw.isTop3Reward) {
           this.domain.markGiftPortraitFinished(draw.job.key, draw.job.tier.key);
         }
         this.activeDraw = null;
         this.audio.stopDrawingLoop();
         this._hideArtistHand();
         this._redrawSheet();
-        this.holdUntilMs = now + this.domain.getEffectiveHoldMs(draw.job.tier.key);
+        this.holdUntilMs = now + (draw.isRank4to10 ? 450 : this.domain.getEffectiveHoldMs(draw.job.tier.key));
+        if (this.domain.checkReleaseRecapHold(false)) {
+          this._updateTimerUI();
+        }
         return;
       }
     }
@@ -862,9 +944,36 @@ class MysticStandardWebApp {
     const ctx = this.paperCtx;
     ctx.clearRect(0, 0, sheetW, sheetH);
 
+    // Glowing tier inner frame around parchment during dedicated gift / Top #1-#3 portraits
+    const activeTier = this.activeDraw?.isGift
+      ? this.activeDraw.job.tier
+      : (this.sheetMode === "gift" && this.completedSlots[0]?.isGift ? this.completedSlots[0].job.tier : null);
+
+    if (activeTier) {
+      ctx.save();
+      ctx.strokeStyle = activeTier.ringGlow;
+      ctx.lineWidth = activeTier.key === "superBig" ? 3.0 : 2.2;
+      ctx.shadowColor = activeTier.ringGlow;
+      ctx.shadowBlur = 10;
+      roundRectPath(ctx, 7, 7, sheetW - 14, sheetH - 14, 8);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (const slot of this.completedSlots) {
       const box = this._slotToPixels(slot.placement, sheetW, sheetH);
-      this._drawPortraitSlot(ctx, slot.portraitCanvas, slot.job, slot.isGift, box, 1, slot.hasRing ? 1 : 0);
+      this._drawPortraitSlot(
+        ctx,
+        slot.portraitCanvas,
+        slot.job,
+        slot.isGift,
+        box,
+        1,
+        slot.hasRing ? 1 : 0,
+        slot.giftImg,
+        slot.isRank4to10,
+        slot.isTop3Reward
+      );
     }
 
     if (this.activeDraw) {
@@ -876,31 +985,70 @@ class MysticStandardWebApp {
         this.activeDraw.isGift,
         box,
         this.activeDraw.signatureProgress,
-        this.activeDraw.frameProgress
+        this.activeDraw.frameProgress,
+        this.activeDraw.giftImg,
+        this.activeDraw.isRank4to10,
+        this.activeDraw.isTop3Reward
       );
+    }
+
+    // Purple "TOP #4 – #10" pill header when drawing the round-end Rank #4..#10 color sheet
+    if (this.sheetMode === "rank4to10") {
+      ctx.save();
+      const text = "TOP #4 – #10";
+      ctx.font = "900 10px Outfit, sans-serif";
+      const tw = ctx.measureText(text).width + 18;
+      const px = (sheetW - tw) * 0.5;
+      const py = 9;
+      const grad = ctx.createLinearGradient(px, py, px + tw, py + 18);
+      grad.addColorStop(0, "#d946ef");
+      grad.addColorStop(1, "#7e22ce");
+      ctx.fillStyle = grad;
+      roundRectPath(ctx, px, py, tw, 18, 999);
+      ctx.fill();
+      ctx.strokeStyle = "#f5d0fe";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, sheetW * 0.5, py + 9.5);
+      ctx.restore();
     }
   }
 
-  _drawPortraitSlot(ctx, sourceCanvas, job, isGift, box, signatureProgress, frameProgress = 0) {
+  _drawPortraitSlot(
+    ctx,
+    sourceCanvas,
+    job,
+    isGift,
+    box,
+    signatureProgress,
+    frameProgress = 0,
+    giftImg = null,
+    isRank4to10 = false,
+    isTop3Reward = false
+  ) {
     ctx.save();
 
-    // 1. Subtle Gaussian soft border glow (matching PaperStageView.swift — no boxy border)
+    // 1. Subtle Gaussian soft border glow (matching PaperStageView.swift — rounded-square)
     ctx.save();
-    ctx.strokeStyle = isGift ? hexToRgba(job.tier.ringGlow, 0.36) : "rgba(120, 100, 75, 0.20)";
+    const glowHex = isRank4to10 ? "#d946ef" : (isGift ? job.tier.ringGlow : null);
+    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.36) : "rgba(120, 100, 75, 0.22)";
     ctx.lineWidth = isGift ? 6 : 3;
-    ctx.shadowColor = isGift ? job.tier.ringGlow : "rgba(120, 100, 75, 0.24)";
+    ctx.shadowColor = glowHex || "rgba(120, 100, 75, 0.24)";
     ctx.shadowBlur = isGift ? 10 : 5;
     roundRectPath(ctx, box.x + box.w * 0.07, box.y + box.h * 0.07, box.w * 0.86, box.h * 0.86, box.w * 0.14);
     ctx.stroke();
     ctx.restore();
 
-    // 2. Portrait blended onto parchment paper with multiply blend mode (white dissolves into paper!)
+    // 2. Portrait blended onto parchment paper with multiply blend mode
     ctx.save();
     ctx.globalCompositeOperation = "multiply";
     ctx.drawImage(sourceCanvas, box.x, box.y, box.w, box.h);
     ctx.restore();
 
-    // 3. Clockwise glowing circle frame for Estrella, Super VIP & Leyenda
+    // 3. Clockwise glowing circle frame for Estrella, Super VIP, Leyenda & Top #1-#3
     if (isGift && job.tier.key !== "small" && frameProgress > 0) {
       const cx = box.x + box.w * 0.5;
       const cy = box.y + box.h * 0.5;
@@ -920,14 +1068,91 @@ class MysticStandardWebApp {
       ctx.restore();
     }
 
-    // 4. Tier pill above dedicated gift portrait
+    // 4. Desktop Gift Sketch Note (bottom-right gift icon circle + cursive "¡Gracias ;D")
     if (isGift) {
-      const pillText = `${job.tier.label.toUpperCase()} · ${job.coins} 🪙`;
+      const giftBoxSize = Math.max(26, box.w * 0.26);
+      const gx = box.x + box.w - giftBoxSize * 0.56;
+      const gy = box.y + box.h - giftBoxSize * 0.52;
+
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.rotate((-3.5 * Math.PI) / 180);
+
+      // White circle backing + tier glow ring
+      ctx.beginPath();
+      ctx.arc(0, 0, giftBoxSize * 0.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.25)";
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = job.tier.ringGlow;
+      ctx.stroke();
+
+      if (giftImg && giftImg.naturalWidth > 0) {
+        const iconSide = giftBoxSize * 0.72;
+        ctx.drawImage(giftImg, -iconSide * 0.5, -iconSide * 0.5, iconSide, iconSide);
+      } else {
+        ctx.font = `${Math.round(giftBoxSize * 0.5)}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(isTop3Reward ? "🏆" : "🎁", 0, 1);
+      }
+
+      // Handwritten "¡Gracias ;D" below gift icon (revealed with signature)
+      if (!isTop3Reward && signatureProgress > 0) {
+        ctx.font = `700 ${Math.max(11, Math.round(box.w * 0.068))}px "Caveat", cursive`;
+        ctx.fillStyle = "#7c2d12";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        const thanksW = giftBoxSize * 1.9;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(-thanksW * 0.5, giftBoxSize * 0.5, thanksW * Math.min(1, signatureProgress), 22);
+        ctx.clip();
+        ctx.fillText("¡Gracias ;D", 0, giftBoxSize * 0.52);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // 5. Rank pill badge (#4..#10) on top-left corner of color rank sheet portraits
+    if (isRank4to10 && job.rewardRank) {
+      const badgeText = `#${job.rewardRank}`;
+      ctx.save();
+      ctx.font = "900 10px Outfit, sans-serif";
+      const bw = ctx.measureText(badgeText).width + 10;
+      const bx = box.x + 4;
+      const by = box.y + 4;
+      const grad = ctx.createLinearGradient(bx, by, bx + bw, by + 16);
+      grad.addColorStop(0, "#d946ef");
+      grad.addColorStop(1, "#7e22ce");
+      ctx.fillStyle = grad;
+      roundRectPath(ctx, bx, by, bw, 16, 999);
+      ctx.fill();
+      ctx.strokeStyle = "#f5d0fe";
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, bx + bw * 0.5, by + 8.5);
+      ctx.restore();
+    }
+
+    // 6. Tier or TOP #1–#3 pill above dedicated portrait
+    if (isGift) {
+      const pillText = isTop3Reward
+        ? `🏆 TOP #${job.rewardRank}`
+        : `${job.tier.label.toUpperCase()} · ${job.coins} 🪙`;
       ctx.font = "800 11px Outfit, sans-serif";
       const tw = ctx.measureText(pillText).width + 18;
       const px = box.x + (box.w - tw) * 0.5;
-      const py = Math.max(44, box.y - 26);
-      ctx.fillStyle = "rgba(18, 15, 34, 0.88)";
+      const py = Math.max(22, box.y - 26);
+      ctx.fillStyle = "rgba(18, 15, 34, 0.9)";
       roundRectPath(ctx, px, py, tw, 20, 999);
       ctx.fill();
       ctx.strokeStyle = job.tier.color;
@@ -939,11 +1164,11 @@ class MysticStandardWebApp {
       ctx.fillText(pillText, box.x + box.w * 0.5, py + 10.5);
     }
 
-    // 5. Handwritten cursive signature (rotated -1.5deg, desktop ink colors, revealed left-to-right)
+    // 7. Handwritten cursive signature (rotated -1.5deg, desktop ink colors, revealed left-to-right)
     if (signatureProgress > 0) {
-      const fontSize = isGift ? Math.max(20, Math.round(box.w * 0.14)) : Math.max(12, Math.round(box.w * 0.19));
+      const fontSize = isGift ? Math.max(20, Math.round(box.w * 0.135)) : Math.max(12, Math.round(box.w * 0.19));
       ctx.font = `700 ${fontSize}px "Caveat", cursive`;
-      ctx.fillStyle = job.tier.sigColor || "#292524";
+      ctx.fillStyle = isRank4to10 ? "#4a1d6e" : (job.tier.sigColor || "#292524");
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
@@ -1053,12 +1278,15 @@ class MysticStandardWebApp {
       this._updateRankingAutoScroll(dtMs, now);
 
       if (!this.isPaused) {
-        // Tick countdown timer when connected
+        // Tick 03:00 countdown timer when connected; trigger Top #1–#3 + Rank #4–#10 recap at 00:00
         if (this.connectionStatus === "connected") {
-          const prevSec = this.domain.remainingSeconds;
-          this.domain.tickTimer(dtMs / 1000);
-          if (prevSec > 0 && this.domain.remainingSeconds > prevSec) {
-            this.audio.playSfx("calloutReset", 0.9);
+          const expired = this.domain.tickTimer(dtMs / 1000);
+          if (expired) {
+            this.audio.playSfx("calloutReset", 0.95);
+            this.domain.triggerRoundEndRecap();
+            this._updateQueueUI();
+            this._updateEngagementCountersUI();
+            this._renderRanking();
           }
           this._updateTimerUI();
         }
@@ -1170,6 +1398,28 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+function loadGiftIconImage(giftIconUrl, giftName) {
+  const fallbackUri = getGiftSvgDataUri(giftName);
+  const tryLoad = (src) =>
+    new Promise((resolve) => {
+      if (!src) return resolve(null);
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      const t = window.setTimeout(() => resolve(null), 3500);
+      img.onload = () => {
+        window.clearTimeout(t);
+        resolve(img.naturalWidth > 0 ? img : null);
+      };
+      img.onerror = () => {
+        window.clearTimeout(t);
+        resolve(null);
+      };
+      img.src = src;
+    });
+
+  return tryLoad(giftIconUrl).then((img) => img || tryLoad(fallbackUri));
 }
 
 function sleep(ms) {

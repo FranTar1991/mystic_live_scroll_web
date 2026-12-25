@@ -1,8 +1,7 @@
 /**
- * Mobile-Friendly Audio Controller (Desktop Standard Mode SFX & Callouts)
- * - Unlocks cleanly on the first user tap (required by iOS Safari & Android Chrome)
- * - Soft 3% default pencil ASMR volume
- * - Exact desktop gift sounds & tier callout voices
+ * Mobile-Friendly Single-Channel Audio Controller (Desktop Standard Mode SFX & Callouts)
+ * - Plays ONE SFX / voice callout at a time (strict FIFO queue, max 2 queued) — zero overlapping clips!
+ * - Soft 3% default pencil ASMR loop
  * - Zero sound on viewer joins, likes, comments, or ranking changes
  */
 
@@ -25,7 +24,7 @@ export class AudioController {
   constructor() {
     this.unlocked = false;
     this.pencilVolume = 0.03; // 3% default per user preference
-    this.sfxVolume = 0.55;
+    this.sfxVolume = 0.58;
 
     this.pencilAudio = new Audio("./assets/pencil-asmr.wav");
     this.pencilAudio.loop = true;
@@ -38,6 +37,10 @@ export class AudioController {
     this.writingAudio.preload = "auto";
 
     this.activeLoop = null;
+
+    // Single-channel sequential SFX/Voice player so sounds NEVER overlap
+    this.activeSfx = null;
+    this.sfxQueue = [];
   }
 
   unlock() {
@@ -78,39 +81,101 @@ export class AudioController {
     }
   }
 
-  playSfx(name, volumeScale = 1.0) {
+  /**
+   * Queues a single SFX/voice clip so only ONE sound plays at a time.
+   * Paper-remove can play softly without blocking voice callouts.
+   */
+  playSfx(name, volumeScale = 1.0, { interrupt = false } = {}) {
     if (!this.unlocked) return;
     const src = SFX_FILES[name];
     if (!src) return;
+
+    // Paper swap is a brief foley sound — don't stall or interrupt a voice callout
+    if (name === "paperRemove") {
+      try {
+        const paper = new Audio(src);
+        paper.volume = Math.max(0, Math.min(1, this.sfxVolume * volumeScale));
+        paper.play().catch(() => {});
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    if (interrupt) {
+      this._stopActiveSfx();
+      this.sfxQueue = [];
+    } else if (this.sfxQueue.length >= 2) {
+      // Keep queue bounded so bursts never create a long backlog
+      this.sfxQueue.shift();
+    }
+
+    this.sfxQueue.push({ src, volumeScale });
+    if (!this.activeSfx) {
+      this._drainSfxQueue();
+    }
+  }
+
+  _stopActiveSfx() {
+    if (this.activeSfx) {
+      try {
+        this.activeSfx.onended = null;
+        this.activeSfx.onerror = null;
+        this.activeSfx.pause();
+      } catch {
+        // ignore
+      }
+      this.activeSfx = null;
+    }
+  }
+
+  _drainSfxQueue() {
+    if (this.activeSfx || this.sfxQueue.length === 0) return;
+    const next = this.sfxQueue.shift();
     try {
-      const clip = new Audio(src);
-      clip.volume = Math.max(0, Math.min(1, this.sfxVolume * volumeScale));
-      clip.play().catch(() => {});
+      const clip = new Audio(next.src);
+      clip.volume = Math.max(0, Math.min(1, this.sfxVolume * next.volumeScale));
+      this.activeSfx = clip;
+      const done = () => {
+        if (this.activeSfx === clip) {
+          this.activeSfx = null;
+          this._drainSfxQueue();
+        }
+      };
+      clip.onended = done;
+      clip.onerror = done;
+      clip.play().catch(done);
     } catch {
-      // ignore playback errors
+      this.activeSfx = null;
+      this._drainSfxQueue();
     }
   }
 
   /**
-   * Plays the exact desktop gift impact + tier voice callout sequence.
+   * Plays ONE clean impact sound when a gift arrives (no overlap).
    */
-  playGiftTierSounds(tierKey) {
+  playGiftArrivalSound(tierKey) {
     if (!this.unlocked) return;
-    this.playSfx("giftExplosion", 0.9);
-
-    if (tierKey === "superBig") {
-      this.playSfx("legendary", 0.85);
-      window.setTimeout(() => this.playSfx("superLeyenda", 0.9), 220);
-      window.setTimeout(() => this.playSfx("calloutLegend", 1.0), 380);
-    } else if (tierKey === "big") {
-      this.playSfx("fanfare", 0.85);
-      window.setTimeout(() => this.playSfx("calloutSuperVip", 1.0), 260);
-    } else if (tierKey === "medium") {
-      this.playSfx("gift", 0.85);
-      window.setTimeout(() => this.playSfx("calloutVip", 1.0), 220);
+    if (tierKey === "superBig" || tierKey === "big" || tierKey === "medium") {
+      this.playSfx("giftExplosion", 0.88);
     } else {
-      this.playSfx("rose", 0.85);
-      window.setTimeout(() => this.playSfx("calloutFan", 1.0), 180);
+      this.playSfx("rose", 0.82);
+    }
+  }
+
+  /**
+   * Plays ONE clean tier voice callout when the gift portrait starts drawing.
+   */
+  playTierCallout(tierKey) {
+    if (!this.unlocked) return;
+    if (tierKey === "superBig") {
+      this.playSfx("calloutLegend", 1.0);
+    } else if (tierKey === "big") {
+      this.playSfx("calloutSuperVip", 1.0);
+    } else if (tierKey === "medium") {
+      this.playSfx("calloutVip", 1.0);
+    } else if (tierKey === "small") {
+      this.playSfx("calloutFan", 0.95);
     }
   }
 }
