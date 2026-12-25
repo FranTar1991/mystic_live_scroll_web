@@ -19,8 +19,8 @@ export class AudioController {
   constructor() {
     this.ctx = null;
     this.unlocked = false;
-    this.pencilVolume = 0.03; // 3% default per user preference
-    this.sfxVolume = 0.55;
+    this.pencilVolume = 0.16; // Soft, clearly audible Web Audio pencil ASMR alongside Spotify
+    this.sfxVolume = 0.65;
 
     /** @type {Map<string, AudioBuffer>} */
     this.bufferCache = new Map();
@@ -58,9 +58,21 @@ export class AudioController {
       this.ctx.resume().catch(() => {});
     }
 
+    // Play a 1-sample silent buffer synchronously inside the tap gesture to reliably unlock iOS Safari Web Audio
+    if (this.ctx) {
+      try {
+        const silentBuf = this.ctx.createBuffer(1, 1, 22050);
+        const silentSrc = this.ctx.createBufferSource();
+        silentSrc.buffer = silentBuf;
+        silentSrc.connect(this.ctx.destination);
+        silentSrc.start(0);
+      } catch {
+        // ignore
+      }
+    }
+
     if (!this.unlocked) {
       this.unlocked = true;
-      // Preload core drawing loops silently in background
       this._loadBuffer("pencil");
       this._loadBuffer("writing");
       this._loadBuffer("paperRemove");
@@ -94,18 +106,9 @@ export class AudioController {
 
   startDrawingLoop() {
     if (!this.unlocked || !this.ctx) return;
-    // Use one continuous, smoothly faded pencil loop across portrait + signature (no abrupt cut/restart!)
     const key = "pencil";
-    if (this.activeLoopSource && this.activeLoopGain) {
-      try {
-        const now = this.ctx.currentTime;
-        this.activeLoopGain.gain.cancelScheduledValues(now);
-        this.activeLoopGain.gain.setTargetAtTime(this.pencilVolume, now, 0.04);
-      } catch {
-        // ignore
-      }
-      return;
-    }
+    // Already running — return immediately without cancelling/resetting gain automation!
+    if (this.activeLoopSource) return;
 
     this.activeLoopMode = key;
     const cached = this.bufferCache.get(key);
@@ -121,7 +124,7 @@ export class AudioController {
   }
 
   _beginLoopNode(key, buffer) {
-    if (!this.ctx || this.activeLoopMode !== key) return;
+    if (!this.ctx || this.activeLoopMode !== key || this.activeLoopSource) return;
     if (this.ctx.state === "suspended") {
       this.ctx.resume().catch(() => {});
     }
@@ -131,9 +134,7 @@ export class AudioController {
       source.loop = true;
 
       const gain = this.ctx.createGain();
-      const now = this.ctx.currentTime;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(this.pencilVolume, now + 0.08);
+      gain.gain.value = this.pencilVolume;
 
       source.connect(gain);
       gain.connect(this.ctx.destination);

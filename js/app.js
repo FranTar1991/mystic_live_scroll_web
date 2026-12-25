@@ -1,10 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=21";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=21";
-import { EulerTikTokClient } from "./eulerClient.js?v=21";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=21";
-import { AudioController } from "./audio.js?v=21";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=21";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=21";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=22";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=22";
+import { EulerTikTokClient } from "./eulerClient.js?v=22";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=22";
+import { AudioController } from "./audio.js?v=22";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=22";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=22";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -352,9 +352,9 @@ class MysticStandardWebApp {
   _bindEvents() {
     const unlockOnce = () => {
       this.audio.unlock();
-      window.removeEventListener("pointerdown", unlockOnce);
     };
     window.addEventListener("pointerdown", unlockOnce, { passive: true });
+    window.addEventListener("touchend", unlockOnce, { passive: true });
     window.addEventListener("resize", () => this._resizeCanvas());
 
     // Subtle icon-only Fake Portraits toggle (no label)
