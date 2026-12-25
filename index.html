@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -55,9 +55,15 @@
             </div>
           </div>
 
+          <!-- Static Pinned Top 3 (#1, #2, #3) -->
+          <div id="ranking-top3-wrap" class="ranking-top3-wrap hidden">
+            <ul id="ranking-top3-list" class="ranking-list"></ul>
+          </div>
+
+          <!-- Auto-Scrolling Ranks #4..#50 -->
           <div id="ranking-viewport" class="ranking-viewport">
             <ul id="ranking-list" class="ranking-list">
-              <!-- Populated dynamically with unique #1, #2, #3... -->
+              <!-- Populated dynamically with unique #4..#50 -->
             </ul>
             <div id="ranking-empty" class="ranking-empty">
               Sin puntos aún
@@ -211,6 +217,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js?v=6"></script>
+  <script type="module" src="./js/app.js?v=7"></script>
 </body>
 </html>

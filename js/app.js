@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=6";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=6";
-import { EulerTikTokClient } from "./eulerClient.js?v=6";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=6";
-import { AudioController } from "./audio.js?v=6";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=6";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=7";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=7";
+import { EulerTikTokClient } from "./eulerClient.js?v=7";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=7";
+import { AudioController } from "./audio.js?v=7";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=7";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -19,6 +19,8 @@ class MysticStandardWebApp {
     this.podiumTrackEl = document.getElementById("podium-track");
 
     this.rankingPanelEl = document.getElementById("ranking-panel");
+    this.rankingTop3WrapEl = document.getElementById("ranking-top3-wrap");
+    this.rankingTop3ListEl = document.getElementById("ranking-top3-list");
     this.rankingViewportEl = document.getElementById("ranking-viewport");
     this.rankingListEl = document.getElementById("ranking-list");
     this.rankingEmptyEl = document.getElementById("ranking-empty");
@@ -95,9 +97,11 @@ class MysticStandardWebApp {
     this.activeJoinCues = [];
     this.shoutoutTimer = null;
 
-    // Auto-scroll state for Ranking
+    // Auto-scroll state for Ranking (#4..#50, matching LeaderboardAutoScrollViewport)
     this.rankingScrollDir = 1;
+    this.rankingScrollPos = 0;
     this.rankingUserPausedUntil = 0;
+    this.rankingEdgeHoldUntil = 0;
 
     // Throttled timer/podium housekeeping
     this.lastTimerText = "";
@@ -233,11 +237,21 @@ class MysticStandardWebApp {
       this._submitConnect(user, key);
     });
 
-    const pauseScroll = () => {
-      this.rankingUserPausedUntil = performance.now() + 5000;
+    // Pause ranking auto-scroll for 2.0s when user touches/drags/scrolls, then resume automatically
+    const pauseScrollFromUser = () => {
+      this.rankingUserPausedUntil = performance.now() + 2000;
+      this.rankingEdgeHoldUntil = 0;
+      this.rankingScrollPos = this.rankingViewportEl.scrollTop;
     };
-    this.rankingViewportEl.addEventListener("touchstart", pauseScroll, { passive: true });
-    this.rankingViewportEl.addEventListener("wheel", pauseScroll, { passive: true });
+    this.rankingViewportEl.addEventListener("touchstart", pauseScrollFromUser, { passive: true });
+    this.rankingViewportEl.addEventListener("touchmove", pauseScrollFromUser, { passive: true });
+    this.rankingViewportEl.addEventListener("pointerdown", pauseScrollFromUser, { passive: true });
+    this.rankingViewportEl.addEventListener("wheel", pauseScrollFromUser, { passive: true });
+    this.rankingViewportEl.addEventListener("scroll", () => {
+      if (performance.now() < this.rankingUserPausedUntil) {
+        this.rankingScrollPos = this.rankingViewportEl.scrollTop;
+      }
+    }, { passive: true });
   }
 
   _submitConnect(username, apiKey) {
@@ -371,7 +385,9 @@ class MysticStandardWebApp {
     this._updateQueueUI();
     this._renderPodiumCarousel();
     this._renderRanking();
-    this._triggerGiftEffects(result.job, result.tier);
+    if (result.acceptedPortrait) {
+      this._triggerGiftEffects(result.job, result.tier);
+    }
   }
 
   _triggerGiftEffects(job, tier) {
@@ -459,34 +475,32 @@ class MysticStandardWebApp {
     this.rankingCountEl.textContent = String(ranked.length);
 
     if (ranked.length === 0) {
+      this.rankingTop3WrapEl.classList.add("hidden");
+      this.rankingTop3ListEl.innerHTML = "";
       this.rankingEmptyEl.classList.remove("hidden");
       this.rankingListEl.innerHTML = "";
       return;
     }
 
     this.rankingEmptyEl.classList.add("hidden");
-    const visibleSlice = ranked.slice(0, 60);
-    this.rankingListEl.innerHTML = visibleSlice
-      .map((p) => {
-        const topCls = p.rank <= 3 ? `rank-top-${p.rank}` : (p.rank <= 10 ? "rank-top-10" : "");
-        const rankLabel = p.rank === 1 ? "🥇" : p.rank === 2 ? "🥈" : p.rank === 3 ? "🥉" : `#${p.rank}`;
-        const ptsText = p.totalPoints > 0 ? `${formatCompactCount(p.totalPoints)} pts` : "En vivo";
-        const metaCls = p.totalPoints > 0 ? "rank-meta" : "rank-meta viewer-only";
-        const avatarHtml = p.avatarUrl
-          ? `<img class="rank-avatar" src="${escapeAttr(p.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
-          : `<span class="rank-avatar-initial">${escapeHtml(p.username.slice(0, 1).toUpperCase())}</span>`;
-        return `
-          <li class="ranking-item tier-${p.highestTier} ${topCls}">
-            <span class="rank-num">${rankLabel}</span>
-            ${avatarHtml}
-            <div class="rank-info">
-              <span class="rank-name">${escapeHtml(p.username)}</span>
-              <span class="${metaCls}">${ptsText}</span>
-            </div>
-          </li>
-        `;
-      })
-      .join("");
+    const capped = ranked.slice(0, MAX_RANKING_ENTRIES);
+    const overflowCount = Math.max(0, ranked.length - capped.length);
+    const top3 = capped.slice(0, 3);
+    const rest = capped.slice(3);
+
+    // 1. Static Pinned Top 3 (#1, #2, #3)
+    this.rankingTop3WrapEl.classList.remove("hidden");
+    this.rankingTop3ListEl.innerHTML = top3.map(renderRankingRowHtml).join("");
+
+    // 2. Auto-Scrolling Ranks #4..#50 (preserving current scrollTop)
+    const prevScroll = this.rankingViewportEl.scrollTop;
+    let restHtml = rest.map(renderRankingRowHtml).join("");
+    if (overflowCount > 0) {
+      restHtml += `<li class="ranking-overflow-note">+${overflowCount} más en vivo</li>`;
+    }
+    this.rankingListEl.innerHTML = restHtml;
+    const maxScroll = Math.max(0, this.rankingViewportEl.scrollHeight - this.rankingViewportEl.clientHeight);
+    this.rankingViewportEl.scrollTop = Math.min(prevScroll, maxScroll);
   }
 
   /* =========================================================
@@ -583,11 +597,16 @@ class MysticStandardWebApp {
    * swaps to a blank sheet, then slides the fresh sheet smoothly back into place.
    */
   async _flipToFreshSheet(nextMode) {
+    const effSpeed = this.domain.getQueueSpeedBoost();
+    const swapScale = Math.max(1.0, Math.min(2.8, effSpeed * 0.55));
+    const slideMs = Math.max(85, Math.round(230 / swapScale));
+
     this.audio.playSfx("paperRemove", 0.7);
+    this.paperSheetEl.style.transitionDuration = `${slideMs}ms`;
     this.paperSheetEl.classList.remove("paper-swap-in");
     this.paperSheetEl.classList.add("paper-swap-out");
 
-    await sleep(230);
+    await sleep(slideMs);
 
     this.completedSlots = [];
     this.viewerPlacements = [];
@@ -596,7 +615,7 @@ class MysticStandardWebApp {
 
     this.paperSheetEl.classList.remove("paper-swap-out");
     this.paperSheetEl.classList.add("paper-swap-in");
-    await sleep(240);
+    await sleep(slideMs);
     this.paperSheetEl.classList.remove("paper-swap-in");
   }
 
@@ -669,8 +688,12 @@ class MysticStandardWebApp {
       revealCanvas.width = processed.width;
       revealCanvas.height = processed.height;
 
-      const hasLineArtStage = isGift && Boolean(processed.lineArtCanvas);
+      const effSpeed = this.domain.getQueueSpeedBoost();
+      const premPending = this.domain.getQueueCounts().gifts;
+      const isSmallGiftRush = job.tier.key === "small" && premPending >= 6;
+      const hasLineArtStage = isGift && !isSmallGiftRush && Boolean(processed.lineArtCanvas);
       const hasRingStage = isGift && job.tier.key !== "small";
+      const stage2BaseMs = job.tier.key === "small" && isSmallGiftRush ? 1200 : job.tier.revealMs;
 
       this.activeDraw = {
         job,
@@ -682,10 +705,10 @@ class MysticStandardWebApp {
         phase: hasLineArtStage ? "lineArt" : "shading",
         phaseElapsedMs: 0,
         lastPhaseProgress: 0,
-        lineArtDurationMs: hasLineArtStage ? 1050 : 0,
-        shadingDurationMs: job.tier.revealMs,
-        ringDurationMs: hasRingStage ? 460 : 0,
-        signatureDurationMs: 780,
+        lineArtDurationMs: hasLineArtStage ? Math.max(160, Math.round(1050 / effSpeed)) : 0,
+        shadingDurationMs: Math.max(240, Math.round(stage2BaseMs / effSpeed)),
+        ringDurationMs: hasRingStage ? Math.max(110, Math.round(460 / effSpeed)) : 0,
+        signatureDurationMs: Math.max(140, Math.round(780 / effSpeed)),
         hasLineArtStage,
         hasRingStage,
         frameProgress: 0,
@@ -817,11 +840,14 @@ class MysticStandardWebApp {
           portraitCanvas: draw.processed.sketchCanvas,
           hasRing: draw.hasRingStage
         });
+        if (draw.isGift) {
+          this.domain.markGiftPortraitFinished(draw.job.key, draw.job.tier.key);
+        }
         this.activeDraw = null;
         this.audio.stopDrawingLoop();
         this._hideArtistHand();
         this._redrawSheet();
-        this.holdUntilMs = now + (draw.isGift ? 2800 : 480);
+        this.holdUntilMs = now + this.domain.getEffectiveHoldMs(draw.job.tier.key);
         return;
       }
     }
@@ -981,23 +1007,39 @@ class MysticStandardWebApp {
   /* =========================================================
      AUTO-SCROLLING RANKING + MAIN LOOP
      ========================================================= */
+  /**
+   * Matches desktop LeaderboardAutoScrollViewport:
+   * - Only ranks #4..#50 scroll smoothly up and down
+   * - Pauses 2.0s whenever the user touches/drags/scrolls manually, then automatically resumes
+   * - Holds 0.9s at top and bottom edges before reversing direction
+   */
   _updateRankingAutoScroll(dtMs, now) {
-    if (now < this.rankingUserPausedUntil) return;
+    if (this.isPaused || now < this.rankingUserPausedUntil || now < this.rankingEdgeHoldUntil) {
+      return;
+    }
     const vp = this.rankingViewportEl;
     const maxScroll = vp.scrollHeight - vp.clientHeight;
-    if (maxScroll <= 4) return;
+    if (maxScroll <= 4) {
+      this.rankingScrollPos = 0;
+      return;
+    }
 
-    const speedPxPerSec = 18;
-    const next = vp.scrollTop + this.rankingScrollDir * speedPxPerSec * (dtMs / 1000);
+    const speedPxPerSec = 24;
+    this.rankingScrollPos = Math.max(0, Math.min(maxScroll, this.rankingScrollPos));
+    const next = this.rankingScrollPos + this.rankingScrollDir * speedPxPerSec * (dtMs / 1000);
+
     if (next >= maxScroll) {
+      this.rankingScrollPos = maxScroll;
       vp.scrollTop = maxScroll;
       this.rankingScrollDir = -1;
-      this.rankingUserPausedUntil = now + 1800;
+      this.rankingEdgeHoldUntil = now + 900;
     } else if (next <= 0) {
+      this.rankingScrollPos = 0;
       vp.scrollTop = 0;
       this.rankingScrollDir = 1;
-      this.rankingUserPausedUntil = now + 1800;
+      this.rankingEdgeHoldUntil = now + 900;
     } else {
+      this.rankingScrollPos = next;
       vp.scrollTop = next;
     }
   }
@@ -1046,6 +1088,26 @@ class MysticStandardWebApp {
 /* =========================================================
    HELPERS
    ========================================================= */
+function renderRankingRowHtml(p) {
+  const topCls = p.rank <= 3 ? `rank-top-${p.rank}` : (p.rank <= 10 ? "rank-top-10" : "");
+  const rankLabel = p.rank === 1 ? "🥇" : p.rank === 2 ? "🥈" : p.rank === 3 ? "🥉" : `#${p.rank}`;
+  const ptsText = p.totalPoints > 0 ? `${formatCompactCount(p.totalPoints)} pts` : "En vivo";
+  const metaCls = p.totalPoints > 0 ? "rank-meta" : "rank-meta viewer-only";
+  const avatarHtml = p.avatarUrl
+    ? `<img class="rank-avatar" src="${escapeAttr(p.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
+    : `<span class="rank-avatar-initial">${escapeHtml(p.username.slice(0, 1).toUpperCase())}</span>`;
+  return `
+    <li class="ranking-item tier-${p.highestTier} ${topCls}">
+      <span class="rank-num">${rankLabel}</span>
+      ${avatarHtml}
+      <div class="rank-info">
+        <span class="rank-name">${escapeHtml(p.username)}</span>
+        <span class="${metaCls}">${ptsText}</span>
+      </div>
+    </li>
+  `;
+}
+
 function renderPodiumChipHtml(gifter) {
   const tier = GIFT_TIERS[gifter.category] || GIFT_TIERS.small;
   const crownHtml = gifter.category === "superBig" ? `<span class="podium-crown">👑</span>` : "";

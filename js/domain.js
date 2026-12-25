@@ -74,6 +74,73 @@ export const GIFT_TIERS = {
 export const NORMAL_PODIUM_TTL_MS = 180000; // 3 minutes
 export const SUPER_BIG_PODIUM_TTL_MS = 300000; // 5 minutes
 export const DEFAULT_ROUND_SECONDS = 180; // 03:00 round timer (matches desktop RankingRules.leaderboardResetMs)
+export const MAX_RANKING_ENTRIES = 50;
+
+/**
+ * Per-category cooldown rules (ported from GiftCategoryControlsConfig.swift,
+ * with 7s cooldown for Category 1 "small / Fans" per user request).
+ */
+export const GIFT_CATEGORY_RULES = {
+  small: { cooldownEnabled: true, cooldownMs: 7000, baseHoldMs: 1400 },
+  medium: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 2200 },
+  big: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 2800 },
+  superBig: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 3600 },
+  viewer: { cooldownEnabled: false, cooldownMs: 0, baseHoldMs: 0 }
+};
+
+/**
+ * Port of GiftPortraitCooldownTracker (GiftCategoryControlsConfig.swift):
+ * Starts cooldown AFTER a portrait finishes drawing while blocking duplicate
+ * same-category portraits already waiting or in-flight.
+ */
+export class GiftPortraitCooldownTracker {
+  constructor() {
+    this.inFlightKeys = new Set();
+    this.lastFinishedAtMs = new Map();
+  }
+
+  shouldAcceptAndTrack(userKey, categoryKey, nowMs) {
+    if (categoryKey === "viewer") return true;
+    const rule = GIFT_CATEGORY_RULES[categoryKey];
+    if (!rule || !rule.cooldownEnabled || rule.cooldownMs <= 0) return true;
+
+    const normUser = String(userKey || "").trim().toLowerCase();
+    if (!normUser) return true;
+    const key = `${normUser}|${categoryKey}`;
+
+    if (this.inFlightKeys.has(key)) return false;
+    const finishedAt = this.lastFinishedAtMs.get(key);
+    if (finishedAt !== undefined && nowMs - finishedAt < rule.cooldownMs) {
+      return false;
+    }
+
+    this.inFlightKeys.add(key);
+    return true;
+  }
+
+  markPortraitFinished(userKey, categoryKey, nowMs) {
+    const normUser = String(userKey || "").trim().toLowerCase();
+    if (!normUser || categoryKey === "viewer") return;
+
+    const prefix = `${normUser}|`;
+    for (const k of Array.from(this.inFlightKeys)) {
+      if (k.startsWith(prefix)) this.inFlightKeys.delete(k);
+    }
+
+    this.lastFinishedAtMs.set(`${prefix}${categoryKey}`, nowMs);
+    if (this.lastFinishedAtMs.size > 500) {
+      const cutoff = nowMs - 300000;
+      for (const [k, ts] of this.lastFinishedAtMs.entries()) {
+        if (ts < cutoff) this.lastFinishedAtMs.delete(k);
+      }
+    }
+  }
+
+  reset() {
+    this.inFlightKeys.clear();
+    this.lastFinishedAtMs.clear();
+  }
+}
 
 export function classifyGiftCoins(coins) {
   const value = Math.max(0, Number(coins) || 0);
@@ -97,12 +164,13 @@ export class StandardScrollDomain {
     this.maxViewerQueue = 45;
     this.maxPodiumCount = 25;
     this.recentJoinCooldown = new Map();
+    this.giftCooldownTracker = new GiftPortraitCooldownTracker();
 
     // Live engagement counters
     this.totalLikes = 0;
     this.totalComments = 0;
 
-    // Round countdown timer (10:00 default)
+    // Round countdown timer (03:00 default)
     this.roundDurationSec = DEFAULT_ROUND_SECONDS;
     this.remainingSeconds = DEFAULT_ROUND_SECONDS;
   }
@@ -113,6 +181,7 @@ export class StandardScrollDomain {
     this.giftQueue = [];
     this.viewerQueue = [];
     this.recentJoinCooldown.clear();
+    this.giftCooldownTracker.reset();
     this.totalLikes = 0;
     this.totalComments = 0;
     this.remainingSeconds = this.roundDurationSec;
@@ -237,7 +306,7 @@ export class StandardScrollDomain {
       entry.highestTier = tier.key;
     }
 
-    // Update Standard Mode Top Gifters Podium Carousel
+    // Update Standard Mode Top Gifters Podium Carousel (always updates streak & timer even on portrait cooldown)
     this._upsertTopGifter({
       entry,
       tier,
@@ -248,8 +317,8 @@ export class StandardScrollDomain {
       isPaused
     });
 
-    // Remove pending free-viewer drawing for this user since they get a color gift portrait
-    this.viewerQueue = this.viewerQueue.filter((item) => item.key !== entry.key);
+    // Enforce desktop GiftPortraitCooldownTracker (7s cooldown for Category 1 "small / Fans")
+    const acceptedPortrait = this.giftCooldownTracker.shouldAcceptAndTrack(entry.key, tier.key, now);
 
     const job = {
       id: `g_${now}_${Math.random().toString(36).slice(2, 7)}`,
@@ -265,15 +334,47 @@ export class StandardScrollDomain {
       createdAt: now
     };
 
-    // Priority insert: higher coin gifts move ahead of smaller ones
-    const insertIdx = this.giftQueue.findIndex((existing) => existing.coins < job.coins);
-    if (insertIdx === -1) {
-      this.giftQueue.push(job);
-    } else {
-      this.giftQueue.splice(insertIdx, 0, job);
+    if (acceptedPortrait) {
+      // Remove pending free-viewer drawing for this user since they get a color gift portrait
+      this.viewerQueue = this.viewerQueue.filter((item) => item.key !== entry.key);
+
+      // Priority insert: higher coin gifts move ahead of smaller ones
+      const insertIdx = this.giftQueue.findIndex((existing) => existing.coins < job.coins);
+      if (insertIdx === -1) {
+        this.giftQueue.push(job);
+      } else {
+        this.giftQueue.splice(insertIdx, 0, job);
+      }
     }
 
-    return { entry, job, tier };
+    return { entry, job, tier, acceptedPortrait };
+  }
+
+  markGiftPortraitFinished(userKey, categoryKey) {
+    this.giftCooldownTracker.markPortraitFinished(userKey, categoryKey, Date.now());
+  }
+
+  /**
+   * Exact port of desktop queueSpeedBoost & effectiveDrawSpeed (MysticAppStore+Choreography.swift)
+   */
+  getQueueSpeedBoost() {
+    const premPending = this.giftQueue.length;
+    const totalPending = premPending + this.viewerQueue.length;
+    const totalBoost = totalPending <= 2 ? 1.0 : Math.min(3.2, 1.0 + (totalPending - 2) * 0.14);
+    const premBoost = premPending <= 2 ? 1.0 : Math.min(4.2, 1.0 + (premPending - 2) * 0.24);
+    return Math.min(8.0, Math.max(1.0, Math.max(totalBoost, premBoost)));
+  }
+
+  getEffectiveHoldMs(categoryKey) {
+    const rule = GIFT_CATEGORY_RULES[categoryKey];
+    const baseMs = rule ? rule.baseHoldMs : 0;
+    const boost = this.getQueueSpeedBoost();
+    if (baseMs <= 0) {
+      return Math.max(120, Math.round(600 / boost));
+    }
+    const floors = { viewer: 0, small: 350, medium: 550, big: 750, superBig: 950 };
+    const floorMs = floors[categoryKey] ?? 350;
+    return Math.max(floorMs, Math.round(baseMs / boost));
   }
 
   _upsertTopGifter({ entry, tier, giftName, giftIconUrl, quantity, nowMs, isPaused }) {

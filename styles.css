@@ -502,6 +502,12 @@ body {
   color: #fecaca;
 }
 
+.ranking-top3-wrap {
+  flex: 0 0 auto;
+  padding: 5px 5px 4px;
+  border-bottom: 1px solid rgba(34, 229, 255, 0.28);
+}
+
 .ranking-viewport {
   position: relative;
   flex: 1 1 auto;
@@ -510,6 +516,15 @@ body {
   overflow-x: hidden;
   scrollbar-width: none;
   padding: 5px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ranking-overflow-note {
+  text-align: center;
+  font-size: 8.5px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.55);
+  padding: 4px 0 2px;
 }
 
 .ranking-viewport::-webkit-scrollbar {
