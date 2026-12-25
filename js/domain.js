@@ -81,10 +81,10 @@ export const MAX_RANKING_ENTRIES = 50;
  * with 7s cooldown for Category 1 "small / Fans" per user request).
  */
 export const GIFT_CATEGORY_RULES = {
-  small: { cooldownEnabled: true, cooldownMs: 7000, baseHoldMs: 1400 },
-  medium: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 2200 },
-  big: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 2800 },
-  superBig: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 3600 },
+  small: { cooldownEnabled: true, cooldownMs: 7000, baseHoldMs: 2000 },
+  medium: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 4500 },
+  big: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 7500 },
+  superBig: { cooldownEnabled: false, cooldownMs: 10000, baseHoldMs: 11000 },
   viewer: { cooldownEnabled: false, cooldownMs: 0, baseHoldMs: 0 }
 };
 

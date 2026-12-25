@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=8";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=8";
-import { EulerTikTokClient } from "./eulerClient.js?v=8";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=8";
-import { AudioController } from "./audio.js?v=8";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=8";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=9";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=9";
+import { EulerTikTokClient } from "./eulerClient.js?v=9";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=9";
+import { AudioController } from "./audio.js?v=9";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=9";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -383,18 +383,13 @@ class MysticStandardWebApp {
     });
     if (!result) return;
 
+    // Update queue, podium & ranking silently on arrival; sounds & effects play ONLY when drawn on screen
     this._updateQueueUI();
     this._renderPodiumCarousel();
     this._renderRanking();
-    if (result.acceptedPortrait) {
-      this._triggerGiftEffects(result.job, result.tier);
-    }
   }
 
-  _triggerGiftEffects(job, tier) {
-    // Play ONE clean arrival impact sound (single-channel queue prevents overlapping clips)
-    this.audio.playGiftArrivalSound(tier.key);
-
+  _triggerDrawImpactFlash() {
     this.giftFlashEl.classList.remove("active");
     void this.giftFlashEl.offsetWidth;
     this.giftFlashEl.classList.add("active");
@@ -402,24 +397,6 @@ class MysticStandardWebApp {
     this.stageEl.classList.remove("shake-impact");
     void this.stageEl.offsetWidth;
     this.stageEl.classList.add("shake-impact");
-
-    this._showShoutoutBanner(job, tier);
-  }
-
-  _showShoutoutBanner(job, tier) {
-    this.shoutoutBannerEl.className = `shoutout-banner tier-${tier.key}`;
-    this.shoutoutTierEl.textContent = job.isTop3Reward ? `TOP #${job.rewardRank}` : tier.label;
-    this.shoutoutUserEl.textContent = job.username;
-    this.shoutoutGiftEl.textContent = job.isTop3Reward
-      ? `🏆 Ganador #${job.rewardRank} de la ronda`
-      : `${job.giftName} ×${job.repeatCount} · ${job.coins} 🪙`;
-
-    if (this.shoutoutTimer) {
-      window.clearTimeout(this.shoutoutTimer);
-    }
-    this.shoutoutTimer = window.setTimeout(() => {
-      this.shoutoutBannerEl.classList.add("hidden");
-    }, 3400);
   }
 
   _setSpotlightMode(mode) {
@@ -736,12 +713,15 @@ class MysticStandardWebApp {
         return;
       }
 
-      // Play ONE tier voice callout or Top 3 fanfare when drawing starts
+      // Play category sound & visual impact ONLY now when the portrait is actually about to be drawn
       if (isTop3Reward) {
-        this._showShoutoutBanner(job, job.tier);
-        this.audio.playSfx("fanfare", 0.9);
+        this._triggerDrawImpactFlash();
+        this.audio.playSfx("fanfare", 0.9, { interrupt: true });
       } else if (isDedicatedColor) {
-        this.audio.playTierCallout(job.tier.key);
+        if (job.tier.key !== "small") {
+          this._triggerDrawImpactFlash();
+        }
+        this.audio.playDrawStartSound(job.tier.key);
       }
 
       const [processed, giftImg] = await Promise.all([

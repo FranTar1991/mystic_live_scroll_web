@@ -7,11 +7,7 @@
 
 const SFX_FILES = {
   giftExplosion: "./assets/gift-explosion.mp3",
-  rose: "./assets/rose.wav",
-  gift: "./assets/gift.wav",
-  legendary: "./assets/legendary.wav",
   fanfare: "./assets/tier-fanfare.mp3",
-  superLeyenda: "./assets/super-leyenda.mp3",
   calloutFan: "./assets/callout-fan.m4a",
   calloutVip: "./assets/callout-vip.m4a",
   calloutSuperVip: "./assets/callout-super-vip.m4a",
@@ -152,30 +148,19 @@ export class AudioController {
   }
 
   /**
-   * Plays ONE clean impact sound when a gift arrives (no overlap).
+   * Plays ONE clean tier voice callout ONLY when the portrait is actually about to be drawn.
+   * (Category 1 "small / Fans" is silent by default unless enabled; no arrival beep!)
    */
-  playGiftArrivalSound(tierKey) {
-    if (!this.unlocked) return;
-    if (tierKey === "superBig" || tierKey === "big" || tierKey === "medium") {
-      this.playSfx("giftExplosion", 0.88);
-    } else {
-      this.playSfx("rose", 0.82);
-    }
-  }
-
-  /**
-   * Plays ONE clean tier voice callout when the gift portrait starts drawing.
-   */
-  playTierCallout(tierKey) {
+  playDrawStartSound(tierKey) {
     if (!this.unlocked) return;
     if (tierKey === "superBig") {
-      this.playSfx("calloutLegend", 1.0);
+      this.playSfx("calloutLegend", 1.0, { interrupt: true });
     } else if (tierKey === "big") {
-      this.playSfx("calloutSuperVip", 1.0);
+      this.playSfx("calloutSuperVip", 1.0, { interrupt: true });
     } else if (tierKey === "medium") {
-      this.playSfx("calloutVip", 1.0);
+      this.playSfx("calloutVip", 1.0, { interrupt: true });
     } else if (tierKey === "small") {
-      this.playSfx("calloutFan", 0.95);
+      this.playSfx("calloutFan", 0.95, { interrupt: true });
     }
   }
 }
