@@ -61,15 +61,17 @@ const TIER_SKINS = {
 };
 
 export class InsectSurvivalGame {
-  constructor({ canvasEl, domain, onPointsChanged }) {
+  constructor({ canvasEl, domain, audio, onPointsChanged }) {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext("2d");
     this.domain = domain;
+    this.audio = audio || null;
     this.onPointsChanged = onPointsChanged || (() => {});
 
     this.active = false;
     this.width = 280;
     this.height = 500;
+    this.nextScurrySoundAtMs = 0;
 
     // Camera viewport inside the larger 1200x1800 virtual world
     this.camX = (WORLD_W - 280) * 0.5;
@@ -333,7 +335,11 @@ export class InsectSurvivalGame {
       }
     }
 
-    if (!bestInsect) return false;
+      if (!bestInsect) {
+      // Near-miss tap startles nearby insects so they scatter realistically!
+      this._startleNearbyInsects(wx, wy, 125);
+      return false;
+    }
 
     const result = this.domain.applyInsectHit(bestInsect.userKey, 10);
     if (!result.hit) return false;
@@ -344,30 +350,50 @@ export class InsectSurvivalGame {
     // Floating -10 damage popup
     this.damagePops.push({
       x: bestInsect.x,
-      y: bestInsect.y - bestInsect.baseSize - 8,
+      y: bestInsect.y - bestInsect.baseSize - 10,
       text: `-${result.actualDamage}`,
       color: result.eliminated ? "#fde047" : "#f87171",
       life: 0.65
     });
 
+    // Nearby insects scatter in panic when a bug is smacked or squashed
+    this._startleNearbyInsects(bestInsect.x, bestInsect.y, 150, bestInsect.userKey);
+
     if (result.eliminated) {
-      // Immediately remove from active gameplay & spawn brief realistic squash splatter
+      // Immediately remove from active gameplay, play wet crunch squash SFX, & spawn realistic splatter
       this.insects.delete(bestInsect.userKey);
+      this.audio?.playInsectSquash();
       this._spawnDeathSplatter(bestInsect, skin);
     } else {
-      // Hit feedback: brief red flash + recoil + tiny ichor droplets
+      // Hit feedback: slap SFX + brief red flash + recoil + tiny ichor droplets
+      this.audio?.playInsectHit();
       bestInsect.hitFlash = 1.0;
       const recoilAngle = Math.atan2(bestInsect.y - wy, bestInsect.x - wx) + (Math.random() - 0.5) * 0.6;
       bestInsect.knockVx = Math.cos(recoilAngle) * 180;
       bestInsect.knockVy = Math.sin(recoilAngle) * 180;
       bestInsect.targetAngle = recoilAngle;
-      bestInsect.dartTimer = 0.45;
+      bestInsect.dartTimer = 0.48;
       this._spawnHitDroplets(bestInsect.x, bestInsect.y, skin.ichor, 5);
     }
 
     // Immediately notify app to sync Ranking UI
     this.onPointsChanged();
     return true;
+  }
+
+  _startleNearbyInsects(wx, wy, radius, excludeKey = null) {
+    const rSq = radius * radius;
+    for (const ins of this.insects.values()) {
+      if (ins.userKey === excludeKey) continue;
+      const dx = ins.x - wx;
+      const dy = ins.y - wy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > 1 && dSq <= rSq) {
+        ins.targetAngle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.55;
+        ins.pauseTimer = 0;
+        ins.dartTimer = 0.55;
+      }
+    }
   }
 
   _spawnDeathSplatter(insect, skin) {
@@ -533,6 +559,23 @@ export class InsectSurvivalGame {
       insect.legPhase += (moveSpeed * 0.16 + 2.0) * dt;
     }
 
+    // Subtle realistic scurrying rustle when living insects are moving inside the visible viewport
+    if (this.audio && now >= this.nextScurrySoundAtMs) {
+      let visibleMoving = 0;
+      for (const ins of this.insects.values()) {
+        if (ins.pauseTimer <= 0 && this._inView(ins.x, ins.y, 20)) {
+          visibleMoving += 1;
+        }
+      }
+      if (visibleMoving > 0) {
+        const intensity = Math.min(1, visibleMoving / 8);
+        this.audio.playInsectScurry(intensity);
+        this.nextScurrySoundAtMs = now + Math.max(260, 720 - visibleMoving * 45) + Math.random() * 260;
+      } else {
+        this.nextScurrySoundAtMs = now + 500;
+      }
+    }
+
     // Gentle camera drift toward active insect centroid if user hasn't manually panned for 6s
     if (this.insects.size > 0 && now - this.lastUserPanMs > 6000) {
       let sumX = 0;
@@ -691,7 +734,14 @@ export class InsectSurvivalGame {
 
     ctx.restore();
 
-    // 3. Compact corner radar minimap (shows insects outside viewport + current camera box)
+    // 3. Soft realistic ambient floor vignette (makes the environment feel grounded & organic)
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(1, "rgba(0, 0, 0, 0.38)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+
+    // 4. Compact corner radar minimap (shows insects outside viewport + current camera box)
     this._drawRadarMinimap(ctx, w, h);
 
     // 4. Empty state hint if no insects yet
@@ -726,9 +776,9 @@ export class InsectSurvivalGame {
     drawInsectBody(ctx, insect.species, s, skin, insect.legPhase, insect.hitFlash, entry.highestTier === "superBig");
     ctx.restore();
 
-    // Upright clearly-visible Profile Picture badge + live points pill above insect
-    const avR = Math.max(10, Math.min(14, s * 0.56));
-    const avY = -s - avR * 0.45;
+    // Upright clearly-visible Profile Picture badge (slightly bigger) + live points pill above insect
+    const avR = Math.max(14, Math.min(18, s * 0.72));
+    const avY = -s - avR * 0.48;
 
     ctx.save();
     // Avatar circular clip
@@ -967,34 +1017,51 @@ export class InsectSurvivalGame {
     c.height = size;
     const ctx = c.getContext("2d");
 
-    // Damp weathered dark wood / organic soil surface
-    ctx.fillStyle = "#261d16";
+    // Damp weathered dark wood floorboards / organic surface
+    ctx.fillStyle = "#2b2017";
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle wood plank seams
-    ctx.strokeStyle = "rgba(12, 8, 5, 0.55)";
-    ctx.lineWidth = 2;
+    // Individual plank tone variations
+    const plankTones = ["rgba(62, 46, 32, 0.25)", "rgba(24, 17, 11, 0.22)", "rgba(50, 38, 26, 0.18)", "rgba(18, 13, 9, 0.25)"];
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = plankTones[i];
+      ctx.fillRect(0, i * 64, size, 64);
+    }
+
+    // Deep floorboard seams + vertical plank joints
+    ctx.strokeStyle = "rgba(8, 5, 3, 0.72)";
+    ctx.lineWidth = 2.2;
     for (let y = 0; y < size; y += 64) {
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(size, y);
       ctx.stroke();
+      const jointX = ((y * 3 + 96) % size);
+      ctx.beginPath();
+      ctx.moveTo(jointX, y);
+      ctx.lineTo(jointX, y + 64);
+      ctx.stroke();
     }
 
-    // Subtle organic grain & damp stains
-    for (let i = 0; i < 90; i++) {
+    // Realistic wood grain streaks, knots, & damp organic speckles
+    for (let i = 0; i < 110; i++) {
       const gx = (i * 73) % size;
       const gy = (i * 137) % size;
-      ctx.fillStyle = i % 3 === 0 ? "rgba(92, 74, 48, 0.14)" : "rgba(16, 12, 8, 0.18)";
-      ctx.fillRect(gx, gy, 18 + (i % 24), 2);
+      ctx.fillStyle = i % 3 === 0 ? "rgba(96, 76, 48, 0.16)" : "rgba(14, 10, 6, 0.22)";
+      ctx.fillRect(gx, gy, 22 + (i % 34), 1.5);
     }
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const sx = (i * 53 + 20) % size;
       const sy = (i * 89 + 30) % size;
-      ctx.fillStyle = "rgba(56, 68, 34, 0.10)";
+      ctx.fillStyle = i % 2 === 0 ? "rgba(52, 64, 30, 0.13)" : "rgba(15, 10, 6, 0.22)";
       ctx.beginPath();
-      ctx.ellipse(sx, sy, 18 + (i % 12), 11 + (i % 8), i, 0, Math.PI * 2);
+      ctx.ellipse(sx, sy, 14 + (i % 12), 8 + (i % 7), i * 0.4, 0, Math.PI * 2);
       ctx.fill();
+    }
+    // Tiny organic crumbs / dust specks
+    for (let i = 0; i < 36; i++) {
+      ctx.fillStyle = i % 4 === 0 ? "rgba(180, 155, 115, 0.18)" : "rgba(10, 8, 5, 0.3)";
+      ctx.fillRect((i * 41) % size, (i * 67) % size, 2, 2);
     }
 
     return c;
@@ -1010,52 +1077,70 @@ function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
   const secondary = hitFlash > 0.25 ? "#991b1b" : skin.bodySecondary;
   const accent = hitFlash > 0.25 ? "#fecaca" : skin.accent;
 
-  // 1. Articulated scurrying legs
+  // 1. Realistic 2-segment jointed scurrying legs (femur + tibia with tripod gait)
   const legPairs = species === "spider" ? 4 : 3;
   ctx.strokeStyle = legColor;
-  ctx.lineWidth = Math.max(1.4, s * 0.085);
+  ctx.lineWidth = Math.max(1.5, s * 0.085);
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
   for (let i = 0; i < legPairs; i++) {
     const t = (i / (legPairs - 1)) - 0.5; // -0.5 .. 0.5 along body
-    const baseX = -t * s * 0.85;
-    const wiggle = Math.sin(legPhase + i * 2.1) * s * 0.22;
-    const reach = species === "spider" ? s * 1.15 : s * 0.85;
+    const baseX = -t * s * 0.84;
+    const alt = (i % 2 === 0 ? 1 : -1);
+    const wiggle = Math.sin(legPhase + i * 2.2) * s * 0.22;
+    const kneeReach = species === "spider" ? s * 0.72 : s * 0.54;
+    const footReach = species === "spider" ? s * 1.24 : s * 0.92;
+    const sweepBack = -t * s * 0.45;
 
-    // Left leg
+    // Left jointed leg
     ctx.beginPath();
-    ctx.moveTo(baseX, -s * 0.22);
-    ctx.quadraticCurveTo(baseX + wiggle * 0.5, -reach * 0.72, baseX + wiggle, -reach);
+    ctx.moveTo(baseX, -s * 0.20);
+    ctx.lineTo(baseX + sweepBack * 0.4 + wiggle * 0.45 * alt, -kneeReach);
+    ctx.lineTo(baseX + sweepBack + wiggle * alt, -footReach);
     ctx.stroke();
 
-    // Right leg
+    // Right jointed leg (alternating tripod phase)
     ctx.beginPath();
-    ctx.moveTo(baseX, s * 0.22);
-    ctx.quadraticCurveTo(baseX - wiggle * 0.5, reach * 0.72, baseX - wiggle, reach);
+    ctx.moveTo(baseX, s * 0.20);
+    ctx.lineTo(baseX + sweepBack * 0.4 - wiggle * 0.45 * alt, kneeReach);
+    ctx.lineTo(baseX + sweepBack - wiggle * alt, footReach);
     ctx.stroke();
   }
 
-  // 2. Species-specific body silhouette
+  // Subtle organic crawl wobble on body
+  const wobble = Math.sin(legPhase * 0.5) * 0.045;
+  ctx.save();
+  ctx.rotate(wobble);
+
+  // 2. Species-specific body silhouette with chitinous 3D specular highlight
   if (species === "spider") {
-    // Round abdomen + cephalothorax
     ctx.fillStyle = primary;
     ctx.beginPath();
-    ctx.ellipse(-s * 0.36, 0, s * 0.56, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.ellipse(-s * 0.36, 0, s * 0.58, s * 0.50, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Abdomen markings
     ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(-s * 0.36, 0, s * 0.16, 0, Math.PI * 2);
+    ctx.ellipse(-s * 0.36, 0, s * 0.18, s * 0.12, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = secondary;
     ctx.beginPath();
     ctx.arc(s * 0.32, 0, s * 0.30, 0, Math.PI * 2);
     ctx.fill();
+    // Tiny spider eyes
+    ctx.fillStyle = "#fef08a";
+    ctx.fillRect(s * 0.54, -s * 0.10, 2, 2);
+    ctx.fillRect(s * 0.54, s * 0.06, 2, 2);
   } else if (species === "ant") {
-    // 3 distinct segments (gaster, thorax, head) + mandibles
     ctx.fillStyle = primary;
     ctx.beginPath();
-    ctx.ellipse(-s * 0.55, 0, s * 0.42, s * 0.32, 0, 0, Math.PI * 2);
+    ctx.ellipse(-s * 0.56, 0, s * 0.44, s * 0.33, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = secondary;
     ctx.beginPath();
@@ -1063,80 +1148,91 @@ function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
     ctx.fill();
     ctx.fillStyle = primary;
     ctx.beginPath();
-    ctx.arc(s * 0.46, 0, s * 0.26, 0, Math.PI * 2);
+    ctx.arc(s * 0.46, 0, s * 0.27, 0, Math.PI * 2);
     ctx.fill();
-  } else if (species === "beetle") {
-    // Glossy split-elytra armoured shell
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.1, 0, s * 0.78, s * 0.56, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // Mandibles
     ctx.strokeStyle = secondary;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.84, 0);
+    ctx.moveTo(s * 0.66, -s * 0.10);
+    ctx.lineTo(s * 0.84, -s * 0.04);
+    ctx.moveTo(s * 0.66, s * 0.10);
+    ctx.lineTo(s * 0.84, s * 0.04);
+    ctx.stroke();
+  } else if (species === "beetle") {
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.1, 0, s * 0.80, s * 0.58, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.86, 0);
     ctx.lineTo(s * 0.34, 0);
     ctx.stroke();
 
     ctx.fillStyle = secondary;
     ctx.beginPath();
-    ctx.ellipse(s * 0.52, 0, s * 0.26, s * 0.34, 0, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.52, 0, s * 0.27, s * 0.35, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Specular metallic sheen
-    if (skin.sheen) {
-      ctx.fillStyle = skin.sheen;
-      ctx.beginPath();
-      ctx.ellipse(-s * 0.15, -s * 0.2, s * 0.42, s * 0.14, -0.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
   } else if (species === "earwig") {
-    // Slender segmented body + tail pincers
     ctx.strokeStyle = secondary;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(-s * 0.92, -s * 0.12, s * 0.22, -0.8, 1.4);
+    ctx.arc(-s * 0.94, -s * 0.12, s * 0.24, -0.8, 1.4);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(-s * 0.92, s * 0.12, s * 0.22, -1.4, 0.8);
+    ctx.arc(-s * 0.94, s * 0.12, s * 0.24, -1.4, 0.8);
     ctx.stroke();
 
     ctx.fillStyle = primary;
     ctx.beginPath();
-    ctx.ellipse(0, 0, s * 0.85, s * 0.30, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, s * 0.88, s * 0.31, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = accent;
-    ctx.fillRect(-s * 0.3, -s * 0.22, s * 0.12, s * 0.44);
-    ctx.fillRect(s * 0.1, -s * 0.22, s * 0.12, s * 0.44);
+    ctx.fillRect(-s * 0.32, -s * 0.23, s * 0.12, s * 0.46);
+    ctx.fillRect(s * 0.08, -s * 0.23, s * 0.12, s * 0.46);
   } else {
-    // Cockroach: elongated oval carapace + pronotum shield
+    // Cockroach: glossy segmented carapace + pronotum shield
     ctx.fillStyle = primary;
     ctx.beginPath();
-    ctx.ellipse(-s * 0.12, 0, s * 0.86, s * 0.46, 0, 0, Math.PI * 2);
+    ctx.ellipse(-s * 0.12, 0, s * 0.88, s * 0.48, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
     ctx.fillStyle = secondary;
     ctx.beginPath();
-    ctx.ellipse(s * 0.46, 0, s * 0.32, s * 0.36, 0, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.48, 0, s * 0.33, s * 0.37, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.45, -s * 0.25);
-    ctx.lineTo(-s * 0.45, s * 0.25);
-    ctx.moveTo(-s * 0.1, -s * 0.32);
-    ctx.lineTo(-s * 0.1, s * 0.32);
+    ctx.moveTo(-s * 0.48, -s * 0.28);
+    ctx.lineTo(-s * 0.48, s * 0.28);
+    ctx.moveTo(-s * 0.12, -s * 0.34);
+    ctx.lineTo(-s * 0.12, s * 0.34);
     ctx.stroke();
   }
 
+  // Wet chitin specular highlight on every insect carapace
+  ctx.fillStyle = skin.sheen || "rgba(255, 240, 220, 0.16)";
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.14, -s * 0.16, s * 0.38, s * 0.11, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+
   // 3. Twitching antennae (for non-spiders)
   if (species !== "spider") {
-    const antTwitch = Math.sin(legPhase * 1.4) * 0.18;
+    const antTwitch = Math.sin(legPhase * 1.4) * 0.20;
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.moveTo(s * 0.62, -s * 0.12);
-    ctx.quadraticCurveTo(s * 1.05, -s * (0.45 + antTwitch), s * 1.38, -s * (0.28 + antTwitch));
+    ctx.quadraticCurveTo(s * 1.08, -s * (0.48 + antTwitch), s * 1.42, -s * (0.28 + antTwitch));
     ctx.moveTo(s * 0.62, s * 0.12);
-    ctx.quadraticCurveTo(s * 1.05, s * (0.45 - antTwitch), s * 1.38, s * (0.28 - antTwitch));
+    ctx.quadraticCurveTo(s * 1.08, s * (0.48 - antTwitch), s * 1.42, s * (0.28 - antTwitch));
     ctx.stroke();
   }
 
@@ -1147,6 +1243,8 @@ function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
     ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  ctx.restore();
 }
 
 function computeSpeedFromPoints(points) {

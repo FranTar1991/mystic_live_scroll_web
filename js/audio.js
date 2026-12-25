@@ -269,4 +269,131 @@ export class AudioController {
    * Gift explosion & voice callout sounds remain muted per user request.
    */
   playDrawStartSound() {}
+
+  /* =========================================================
+     INSECT SURVIVAL: PURE WEB AUDIO SYNTH SFX (SPOTIFY-SAFE)
+     ========================================================= */
+  _getNoiseBuffer() {
+    if (this._noiseBuf || !this.ctx) return this._noiseBuf;
+    const sampleRate = this.ctx.sampleRate || 44100;
+    const len = Math.floor(sampleRate * 0.25);
+    const buf = this.ctx.createBuffer(1, len, sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this._noiseBuf = buf;
+    return buf;
+  }
+
+  /**
+   * Crisp slap/thud when hitting a surviving insect (-10 pts).
+   */
+  playInsectHit() {
+    if (!this.unlocked || !this.ctx) return;
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(65, now + 0.055);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.065);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Realistic crunchy + wet squash sound when an insect is eliminated.
+   */
+  playInsectSquash() {
+    if (!this.unlocked || !this.ctx) return;
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    try {
+      const now = this.ctx.currentTime;
+
+      // 1. Chitin shell crunch (bandpass-filtered noise burst)
+      const noiseBuf = this._getNoiseBuffer();
+      if (noiseBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(1650, now);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+        filter.Q.value = 1.4;
+
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.32, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+
+        src.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(this.ctx.destination);
+        src.start(now);
+        src.stop(now + 0.16);
+      }
+
+      // 2. Wet low-mid squelch drop
+      const osc = this.ctx.createOscillator();
+      const oGain = this.ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.13);
+      oGain.gain.setValueAtTime(0.18, now);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(650, now);
+
+      osc.connect(lp);
+      lp.connect(oGain);
+      oGain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Subtle organic skittering / crawling rustle while insects move on screen.
+   */
+  playInsectScurry(intensity = 0.5) {
+    if (!this.unlocked || !this.ctx) return;
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    try {
+      const noiseBuf = this._getNoiseBuffer();
+      if (!noiseBuf) return;
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = noiseBuf;
+
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = "bandpass";
+      hp.frequency.setValueAtTime(2800 + Math.random() * 1400, now);
+      hp.Q.value = 3.2;
+
+      const vol = Math.max(0.015, Math.min(0.065, 0.025 + intensity * 0.04));
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+
+      src.connect(hp);
+      hp.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(now, Math.random() * 0.1, 0.07);
+    } catch {
+      // ignore
+    }
+  }
 }

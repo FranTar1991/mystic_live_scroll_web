@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=26";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=26";
-import { EulerTikTokClient } from "./eulerClient.js?v=26";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=26";
-import { AudioController } from "./audio.js?v=26";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=26";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=26";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=26";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=27";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=27";
+import { EulerTikTokClient } from "./eulerClient.js?v=27";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=27";
+import { AudioController } from "./audio.js?v=27";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=27";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=27";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=27";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -107,6 +107,7 @@ class MysticStandardWebApp {
     this.insectGame = new InsectSurvivalGame({
       canvasEl: this.insectCanvas,
       domain: this.domain,
+      audio: this.audio,
       onPointsChanged: () => {
         // Immediate Ranking update when exterminator hits or eliminates an insect
         this.rankingDirty = false;
