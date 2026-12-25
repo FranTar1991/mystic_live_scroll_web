@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=33";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=33";
-import { EulerTikTokClient } from "./eulerClient.js?v=33";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=33";
-import { AudioController } from "./audio.js?v=33";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=33";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=33";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=33";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=34";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=34";
+import { EulerTikTokClient } from "./eulerClient.js?v=34";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=34";
+import { AudioController } from "./audio.js?v=34";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=34";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=34";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=34";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -46,6 +46,7 @@ class MysticStandardWebApp {
     this.completedLayerCtx = this.completedLayerCanvas.getContext("2d");
     this.cachedStageRect = null;
     this.cachedCanvasRect = null;
+    this.refStandardSheetW = 0; // Physical reference width of standard canvas (with Ranking visible)
     this.canvasIdleHintEl = document.getElementById("canvas-idle-hint");
     this.canvasIdleTextEl = document.getElementById("canvas-idle-text");
 
@@ -895,6 +896,13 @@ class MysticStandardWebApp {
     this.cachedStageRect = this.stageEl.getBoundingClientRect();
     this.cachedCanvasRect = rect;
 
+    // Remember the normal (Ranking-visible) sheet width so hiding the Ranking keeps portrait sizes identical!
+    if (this.rankingVisible && this.spotlightMode === "none" && rect.width > 80) {
+      this.refStandardSheetW = rect.width;
+    } else if (this.refStandardSheetW <= 0 && this.cachedStageRect.width > 80) {
+      this.refStandardSheetW = this.cachedStageRect.width * 0.64;
+    }
+
     // 1.0 DPR on mobile cuts GPU fill load by 2.25x-4x and keeps iPhone cool while staying crisp
     const isTouchMobile = window.innerWidth <= 600;
     const dpr = isTouchMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
@@ -910,13 +918,43 @@ class MysticStandardWebApp {
       this.completedLayerCanvas.height = targetH;
       this.completedLayerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      // Re-sync normalized occupancy rects from preserved pixelBoxes so new portraits fill newly freed space!
+      this._resyncPlacementsForNewSheetSize(rect.width, rect.height);
       this._rebuildCompletedLayer();
       this._redrawSheet();
     }
   }
 
+  _resyncPlacementsForNewSheetSize(sheetW, sheetH) {
+    if (this.sheetMode !== "viewers" && this.sheetMode !== "rank4to10") return;
+    if (sheetW <= 0 || sheetH <= 0) return;
+
+    const updatedPlacements = [];
+    for (const slot of this.completedSlots) {
+      if (!slot.pixelBox) continue;
+      const b = slot.pixelBox;
+      const rect = {
+        x: b.x / sheetW,
+        y: b.y / sheetH,
+        width: b.w / sheetW,
+        height: (b.h + b.sigH) / sheetH
+      };
+      const nextPlacement = {
+        normCenterX: (b.x + b.w * 0.5) / sheetW,
+        normCenterY: (b.y + b.h * 0.5) / sheetH,
+        normWidth: b.w / sheetW,
+        normPortraitHeight: b.h / sheetH,
+        normSignatureHeight: b.sigH / sheetH,
+        occupiedRect: rect
+      };
+      slot.placement = nextPlacement;
+      updatedPlacements.push(nextPlacement);
+    }
+    this.viewerPlacements = updatedPlacements;
+  }
+
   _getCanvasLogicalSize() {
-    const rect = this.cachedCanvasRect || this.paperSheetEl.getBoundingClientRect();
+    const rect = this.cachedCanvasRect || this.paperDeskEl.getBoundingClientRect();
     return {
       width: Math.max(1, rect.width),
       height: Math.max(1, rect.height)
@@ -928,7 +966,8 @@ class MysticStandardWebApp {
     const ctx = this.completedLayerCtx;
     ctx.clearRect(0, 0, sheetW, sheetH);
     for (const slot of this.completedSlots) {
-      const box = this._slotToPixels(slot.placement, sheetW, sheetH);
+      // Preserve exact pixel size on multi-portrait sheets so hiding/showing Ranking never stretches pictures!
+      const box = slot.pixelBox || this._slotToPixels(slot.placement, sheetW, sheetH);
       this._drawPortraitSlot(
         ctx,
         slot.portraitCanvas,
@@ -939,7 +978,8 @@ class MysticStandardWebApp {
         slot.hasRing ? 1 : 0,
         slot.isRank4to10,
         slot.isTop3Reward,
-        1
+        1,
+        slot.isFansMultiSheet
       );
     }
   }
@@ -1008,10 +1048,12 @@ class MysticStandardWebApp {
     try {
       const isRank4to10 = Boolean(job.isRank4to10Reward);
       const isTop3Reward = Boolean(job.isTop3Reward);
-      const isDedicatedColor = Boolean(job.tier.isGift && !isRank4to10) || isTop3Reward;
-      const isColorPortrait = isDedicatedColor || isRank4to10;
+      // When Ranking is hidden (wide canvas), colored "Fans" (small) gifts share the multi-portrait sheet!
+      const isFansMultiSheet = !this.rankingVisible && job.tier.key === "small" && !isTop3Reward && !isRank4to10;
+      const isDedicatedColor = (Boolean(job.tier.isGift) && !isRank4to10 && !isFansMultiSheet) || isTop3Reward;
+      const isColorPortrait = isDedicatedColor || isRank4to10 || isFansMultiSheet;
 
-      // Full-screen spotlight for Super VIP, Leyenda & Top #1-#3; partial spotlight for Estrella/VIP
+      // Full-screen spotlight for Super VIP, Leyenda & Top #1-#3; partial spotlight for VIP
       const nextSpotlight =
         isTop3Reward || job.tier.key === "superBig" || job.tier.key === "big"
           ? "full"
@@ -1025,6 +1067,9 @@ class MysticStandardWebApp {
 
       const { width: sheetW, height: sheetH } = this._getCanvasLogicalSize();
       const aspect = sheetH / Math.max(1, sheetW);
+      // Keep multi-portrait physical size identical to normal mode when Ranking is hidden so MORE pictures fit!
+      const refW = this.refStandardSheetW > 80 ? this.refStandardSheetW : sheetW;
+      const sizeScale = Math.min(1.0, refW / Math.max(1, sheetW));
 
       let placement;
       if (isDedicatedColor) {
@@ -1053,26 +1098,26 @@ class MysticStandardWebApp {
             this.sheetMode = "rank4to10";
           }
         }
-        placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect);
+        placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect, sizeScale);
         if (!placement) {
           await this._flipToFreshSheet("rank4to10");
-          placement = StandardViewerSheetPlanner.nextPlacement([], aspect);
+          placement = StandardViewerSheetPlanner.nextPlacement([], aspect, sizeScale);
         }
         if (placement) {
           this.viewerPlacements.push(placement);
         }
       } else {
-        // Shared multi-portrait B&W viewer sheet
+        // Shared multi-portrait sheet (B&W viewers + colored Fans portraits when Ranking is hidden!)
         if (this.sheetMode === "gift" || this.sheetMode === "rank4to10") {
           await this._flipToFreshSheet("viewers");
         } else if (this.sheetMode === "empty") {
           this.sheetMode = "viewers";
         }
 
-        placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect);
+        placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect, sizeScale);
         if (!placement) {
           await this._flipToFreshSheet("viewers");
-          placement = StandardViewerSheetPlanner.nextPlacement([], aspect);
+          placement = StandardViewerSheetPlanner.nextPlacement([], aspect, sizeScale);
         }
         if (placement) {
           this.viewerPlacements.push(placement);
@@ -1108,19 +1153,22 @@ class MysticStandardWebApp {
 
       const effSpeed = this.domain.getQueueSpeedBoost();
       const premPending = this.domain.getQueueCounts().gifts;
-      const isSmallGiftRush = (job.tier.key === "small" && premPending >= 6) || isRank4to10;
+      const isSmallGiftRush = (job.tier.key === "small" && premPending >= 6) || isRank4to10 || isFansMultiSheet;
       const hasLineArtStage = isDedicatedColor && !isSmallGiftRush && Boolean(processed.lineArtCanvas);
       const hasRingStage = isDedicatedColor && job.tier.key !== "small";
       const stage2BaseMs = (job.tier.key === "small" && isSmallGiftRush) ? 1200 : job.tier.revealMs;
 
       const hasThanksStage = isDedicatedColor && !isTop3Reward;
+      const lockedPixelBox = !isDedicatedColor ? this._slotToPixels(placement, sheetW, sheetH) : null;
 
       this.activeDraw = {
         job,
         isGift: isDedicatedColor,
+        isFansMultiSheet,
         isRank4to10,
         isTop3Reward,
         placement,
+        pixelBox: lockedPixelBox,
         processed,
         revealCanvas,
         revealCtx: revealCanvas.getContext("2d"),
@@ -1150,7 +1198,7 @@ class MysticStandardWebApp {
     if (!draw) return;
 
     const { width: sheetW, height: sheetH } = this._getCanvasLogicalSize();
-    const box = this._slotToPixels(draw.placement, sheetW, sheetH);
+    const box = draw.pixelBox || this._slotToPixels(draw.placement, sheetW, sheetH);
     const pw = draw.processed.width;
     const ph = draw.processed.height;
     const rCtx = draw.revealCtx;
@@ -1278,9 +1326,11 @@ class MysticStandardWebApp {
         const finishedSlot = {
           job: draw.job,
           isGift: draw.isGift,
+          isFansMultiSheet: draw.isFansMultiSheet,
           isRank4to10: draw.isRank4to10,
           isTop3Reward: draw.isTop3Reward,
           placement: draw.placement,
+          pixelBox: draw.pixelBox,
           portraitCanvas: draw.processed.sketchCanvas,
           hasRing: draw.hasRingStage
         };
@@ -1296,10 +1346,11 @@ class MysticStandardWebApp {
           finishedSlot.hasRing ? 1 : 0,
           finishedSlot.isRank4to10,
           finishedSlot.isTop3Reward,
-          1
+          1,
+          finishedSlot.isFansMultiSheet
         );
 
-        if (draw.isGift && !draw.isTop3Reward) {
+        if ((draw.isGift || draw.isFansMultiSheet) && !draw.isTop3Reward) {
           this.domain.markGiftPortraitFinished(draw.job.key, draw.job.tier.key);
         }
         this.activeDraw = null;
@@ -1349,7 +1400,7 @@ class MysticStandardWebApp {
 
     // 3. Draw ONLY the active in-progress portrait on top
     if (this.activeDraw) {
-      const box = this._slotToPixels(this.activeDraw.placement, sheetW, sheetH);
+      const box = this.activeDraw.pixelBox || this._slotToPixels(this.activeDraw.placement, sheetW, sheetH);
       this._drawPortraitSlot(
         ctx,
         this.activeDraw.revealCanvas,
@@ -1360,7 +1411,8 @@ class MysticStandardWebApp {
         this.activeDraw.frameProgress,
         this.activeDraw.isRank4to10,
         this.activeDraw.isTop3Reward,
-        this.activeDraw.thanksProgress
+        this.activeDraw.thanksProgress,
+        this.activeDraw.isFansMultiSheet
       );
     }
 
@@ -1396,14 +1448,15 @@ class MysticStandardWebApp {
     frameProgress = 0,
     isRank4to10 = false,
     isTop3Reward = false,
-    thanksProgress = 1
+    thanksProgress = 1,
+    isFansMultiSheet = false
   ) {
     ctx.save();
 
     // 1. Generous rounded-square outer frame (fast GPU stroke, zero slow iOS shadowBlur!)
-    const glowHex = isRank4to10 ? "#d946ef" : (isGift ? job.tier.ringGlow : null);
-    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.42) : "rgba(120, 100, 75, 0.24)";
-    ctx.lineWidth = isGift ? 4.5 : 2.5;
+    const glowHex = isRank4to10 ? "#d946ef" : ((isGift || isFansMultiSheet) ? job.tier.ringGlow : null);
+    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.45) : "rgba(120, 100, 75, 0.24)";
+    ctx.lineWidth = (isGift || isFansMultiSheet) ? 4.0 : 2.5;
     roundRectPath(ctx, box.x + box.w * 0.02, box.y + box.h * 0.02, box.w * 0.96, box.h * 0.96, box.w * 0.14);
     ctx.stroke();
 

@@ -735,9 +735,10 @@ export const StandardViewerSheetPlanner = {
   minSignatureBandHeight: 0.042,
   collisionPadding: 0.015,
 
-  nextPlacement(existing, sheetAspectRatio = 496 / 281, randomUnit = Math.random) {
+  nextPlacement(existing, sheetAspectRatio = 496 / 281, widthScaleOverride = 1.0, randomUnit = Math.random) {
     const aspect = Math.max(0.2, Math.min(3.0, sheetAspectRatio));
-    const widthScale = aspect < 1.0 ? aspect : 1.0;
+    const aspectScale = aspect < 1.0 ? aspect : 1.0;
+    const widthScale = Math.max(0.35, Math.min(1.0, Number(widthScaleOverride) || 1.0)) * aspectScale;
     const pMinW = this.primaryMinWidth * widthScale;
     const pMaxW = this.primaryMaxWidth * widthScale;
     const fMinW = this.fallbackMinWidth * widthScale;
