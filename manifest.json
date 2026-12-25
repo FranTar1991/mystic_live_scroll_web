@@ -1,0 +1,10 @@
+{
+  "name": "Mystic Live Scroll",
+  "short_name": "Live Scroll",
+  "description": "TikTok LIVE Standard Mode interactive portrait scroll for mobile browsers.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05040A",
+  "theme_color": "#05040A"
+}
