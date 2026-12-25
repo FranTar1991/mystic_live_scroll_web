@@ -246,18 +246,21 @@ export class EulerTikTokClient {
     const user = extractUser(msg);
     if (!user.username) return;
 
-    const giftDetails = msg.giftDetails || msg.gift || {};
+    const giftDetails = msg.giftDetails || msg.gift || msg.extendedGiftInfo || {};
     const giftType = Number(giftDetails.giftType ?? msg.giftType ?? 0);
     const giftId = String(msg.giftId ?? giftDetails.id ?? giftDetails.giftId ?? "gift");
     const giftName = String(
-      giftDetails.giftName || giftDetails.name || msg.giftName || "Regalo"
+      giftDetails.giftName || giftDetails.name || msg.giftName || msg.extendedGiftInfo?.name || "Regalo"
     );
     const giftIconUrl =
-      firstUrl(giftDetails.image?.urlList) ||
-      firstUrl(giftDetails.image?.urls) ||
-      firstUrl(giftDetails.icon?.urlList) ||
-      giftDetails.giftPictureUrl ||
-      msg.giftPictureUrl ||
+      firstUrl(giftDetails.image) ||
+      firstUrl(giftDetails.icon) ||
+      firstUrl(giftDetails.giftImage) ||
+      firstUrl(msg.extendedGiftInfo?.image) ||
+      firstUrl(msg.extendedGiftInfo?.icon) ||
+      firstUrl(msg.giftImage) ||
+      firstUrl(giftDetails.giftPictureUrl) ||
+      firstUrl(msg.giftPictureUrl) ||
       "";
     const unitCoins = Number(
       giftDetails.diamondCount ?? msg.diamondCount ?? msg.coins ?? 1

@@ -1,8 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=5";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=5";
-import { EulerTikTokClient } from "./eulerClient.js?v=5";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=5";
-import { AudioController } from "./audio.js?v=5";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=6";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js?v=6";
+import { EulerTikTokClient } from "./eulerClient.js?v=6";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=6";
+import { AudioController } from "./audio.js?v=6";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=6";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -374,16 +375,8 @@ class MysticStandardWebApp {
   }
 
   _triggerGiftEffects(job, tier) {
-    if (tier.key === "superBig") {
-      this.audio.playSfx("legendary");
-      this.audio.playSfx("fanfare");
-    } else if (tier.key === "big") {
-      this.audio.playSfx("fanfare");
-    } else if (tier.key === "medium") {
-      this.audio.playSfx("gift");
-    } else {
-      this.audio.playSfx("rose");
-    }
+    // Play exact desktop gift explosion + tier sound + Spanish voice callout
+    this.audio.playGiftTierSounds(tier.key);
 
     this.giftFlashEl.classList.remove("active");
     void this.giftFlashEl.offsetWidth;
@@ -584,17 +577,27 @@ class MysticStandardWebApp {
     };
   }
 
-  _flipToFreshSheet(nextMode) {
+  /**
+   * Exact desktop horizontal sheet swap (MysticAppStore+Choreography.swift):
+   * Plays paper-remove.mp3, slides current sheet off to the right while fading to 0.05,
+   * swaps to a blank sheet, then slides the fresh sheet smoothly back into place.
+   */
+  async _flipToFreshSheet(nextMode) {
+    this.audio.playSfx("paperRemove", 0.7);
+    this.paperSheetEl.classList.remove("paper-swap-in");
+    this.paperSheetEl.classList.add("paper-swap-out");
+
+    await sleep(230);
+
     this.completedSlots = [];
     this.viewerPlacements = [];
     this.sheetMode = nextMode;
-
-    this.audio.playSfx("paperRemove");
-    this.paperSheetEl.classList.remove("page-flip");
-    void this.paperSheetEl.offsetWidth;
-    this.paperSheetEl.classList.add("page-flip");
-
     this._redrawSheet();
+
+    this.paperSheetEl.classList.remove("paper-swap-out");
+    this.paperSheetEl.classList.add("paper-swap-in");
+    await sleep(240);
+    this.paperSheetEl.classList.remove("paper-swap-in");
   }
 
   async _tryStartNextJob(now) {
@@ -617,7 +620,7 @@ class MysticStandardWebApp {
       let placement;
       if (isGift) {
         if (this.sheetMode !== "empty" || this.completedSlots.length > 0) {
-          this._flipToFreshSheet("gift");
+          await this._flipToFreshSheet("gift");
         } else {
           this.sheetMode = "gift";
         }
@@ -634,14 +637,14 @@ class MysticStandardWebApp {
         };
       } else {
         if (this.sheetMode === "gift") {
-          this._flipToFreshSheet("viewers");
+          await this._flipToFreshSheet("viewers");
         } else if (this.sheetMode === "empty") {
           this.sheetMode = "viewers";
         }
 
         placement = StandardViewerSheetPlanner.nextPlacement(this.viewerPlacements, aspect);
         if (!placement) {
-          this._flipToFreshSheet("viewers");
+          await this._flipToFreshSheet("viewers");
           placement = StandardViewerSheetPlanner.nextPlacement([], aspect);
         }
         if (placement) {
@@ -1008,9 +1011,13 @@ class MysticStandardWebApp {
       this._updateRankingAutoScroll(dtMs, now);
 
       if (!this.isPaused) {
-        // Tick countdown timer when connected (or running)
+        // Tick countdown timer when connected
         if (this.connectionStatus === "connected") {
+          const prevSec = this.domain.remainingSeconds;
           this.domain.tickTimer(dtMs / 1000);
+          if (prevSec > 0 && this.domain.remainingSeconds > prevSec) {
+            this.audio.playSfx("calloutReset", 0.9);
+          }
           this._updateTimerUI();
         }
 
@@ -1048,9 +1055,11 @@ function renderPodiumChipHtml(gifter) {
   const avatarInner = gifter.avatarUrl
     ? `<img class="podium-avatar" src="${escapeAttr(gifter.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
     : `<span class="podium-avatar-initial">${escapeHtml(gifter.username.slice(0, 1).toUpperCase())}</span>`;
-  const giftBadgeInner = gifter.giftIconUrl
-    ? `<img src="${escapeAttr(gifter.giftIconUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.remove()" />`
-    : `<span>🎁</span>`;
+
+  // Real TikTok CDN gift icon first, falling back to crisp vector SVG artwork matching the gift name
+  const fallbackSvgUri = getGiftSvgDataUri(gifter.giftName);
+  const giftSrc = gifter.giftIconUrl || fallbackSvgUri;
+  const giftBadgeInner = `<img src="${escapeAttr(giftSrc)}" referrerpolicy="no-referrer" alt="${escapeAttr(gifter.giftName)}" onerror="this.onerror=null;this.src='${escapeAttr(fallbackSvgUri)}'" />`;
 
   return `
     <div class="podium-chip tier-${gifter.category}">
@@ -1099,6 +1108,10 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function escapeHtml(str) {

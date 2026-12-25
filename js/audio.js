@@ -1,14 +1,23 @@
 /**
- * Mobile-Friendly Audio Controller
+ * Mobile-Friendly Audio Controller (Desktop Standard Mode SFX & Callouts)
  * - Unlocks cleanly on the first user tap (required by iOS Safari & Android Chrome)
- * - Keeps pencil ASMR soft at 3% default volume (matching the Swift app default)
+ * - Soft 3% default pencil ASMR volume
+ * - Exact desktop gift sounds & tier callout voices
+ * - Zero sound on viewer joins, likes, comments, or ranking changes
  */
 
 const SFX_FILES = {
-  gift: "./assets/gift.wav",
+  giftExplosion: "./assets/gift-explosion.mp3",
   rose: "./assets/rose.wav",
+  gift: "./assets/gift.wav",
   legendary: "./assets/legendary.wav",
   fanfare: "./assets/tier-fanfare.mp3",
+  superLeyenda: "./assets/super-leyenda.mp3",
+  calloutFan: "./assets/callout-fan.m4a",
+  calloutVip: "./assets/callout-vip.m4a",
+  calloutSuperVip: "./assets/callout-super-vip.m4a",
+  calloutLegend: "./assets/callout-legend.m4a",
+  calloutReset: "./assets/callout-reset.m4a",
   paperRemove: "./assets/paper-remove.mp3"
 };
 
@@ -16,7 +25,7 @@ export class AudioController {
   constructor() {
     this.unlocked = false;
     this.pencilVolume = 0.03; // 3% default per user preference
-    this.sfxVolume = 0.42;
+    this.sfxVolume = 0.55;
 
     this.pencilAudio = new Audio("./assets/pencil-asmr.wav");
     this.pencilAudio.loop = true;
@@ -34,7 +43,6 @@ export class AudioController {
   unlock() {
     if (this.unlocked) return;
     this.unlocked = true;
-    // Prime looping tracks silently on first tap so later playback succeeds on mobile
     for (const track of [this.pencilAudio, this.writingAudio]) {
       const prevVol = track.volume;
       track.volume = 0;
@@ -70,16 +78,39 @@ export class AudioController {
     }
   }
 
-  playSfx(name) {
+  playSfx(name, volumeScale = 1.0) {
     if (!this.unlocked) return;
     const src = SFX_FILES[name];
     if (!src) return;
     try {
       const clip = new Audio(src);
-      clip.volume = this.sfxVolume;
+      clip.volume = Math.max(0, Math.min(1, this.sfxVolume * volumeScale));
       clip.play().catch(() => {});
     } catch {
       // ignore playback errors
+    }
+  }
+
+  /**
+   * Plays the exact desktop gift impact + tier voice callout sequence.
+   */
+  playGiftTierSounds(tierKey) {
+    if (!this.unlocked) return;
+    this.playSfx("giftExplosion", 0.9);
+
+    if (tierKey === "superBig") {
+      this.playSfx("legendary", 0.85);
+      window.setTimeout(() => this.playSfx("superLeyenda", 0.9), 220);
+      window.setTimeout(() => this.playSfx("calloutLegend", 1.0), 380);
+    } else if (tierKey === "big") {
+      this.playSfx("fanfare", 0.85);
+      window.setTimeout(() => this.playSfx("calloutSuperVip", 1.0), 260);
+    } else if (tierKey === "medium") {
+      this.playSfx("gift", 0.85);
+      window.setTimeout(() => this.playSfx("calloutVip", 1.0), 220);
+    } else {
+      this.playSfx("rose", 0.85);
+      window.setTimeout(() => this.playSfx("calloutFan", 1.0), 180);
     }
   }
 }

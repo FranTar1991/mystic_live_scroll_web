@@ -686,18 +686,21 @@ body {
     0 14px 32px rgba(0, 0, 0, 0.55),
     0 0 18px rgba(34, 229, 255, 0.28),
     inset 0 0 0 1px rgba(224, 242, 254, 0.85);
-  transform-origin: left center;
+  transition: transform 0.23s ease-in-out, opacity 0.23s ease-in-out;
 }
 
-.paper-sheet.page-flip {
-  animation: pageFlipAnim 0.52s cubic-bezier(0.22, 0.85, 0.36, 1);
+.paper-sheet.paper-swap-out {
+  transform: translate3d(115%, 0, 0);
+  opacity: 0.05;
 }
 
-@keyframes pageFlipAnim {
-  0% { transform: rotateY(0deg) translateX(0); opacity: 1; }
-  45% { transform: rotateY(-58deg) translateX(-14px); opacity: 0.35; }
-  55% { transform: rotateY(14deg) translateX(8px); opacity: 0.5; }
-  100% { transform: rotateY(0deg) translateX(0); opacity: 1; }
+.paper-sheet.paper-swap-in {
+  animation: paperSlideIn 0.24s ease-out;
+}
+
+@keyframes paperSlideIn {
+  0% { transform: translate3d(115%, 0, 0); opacity: 0.05; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 
 .paper-grain {

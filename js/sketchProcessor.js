@@ -187,27 +187,52 @@ function drawVibrantColorPortrait(ctx, img, size) {
 }
 
 /**
- * Feathered oval/rounded-square alpha mask matching desktop PortraitSketchProcessor.swift
- * so the portrait dissolves smoothly into the parchment without hard square corners.
+ * Feathered rounded-square mask matching desktop PortraitSketchProcessor.computeSquareCornerFade:
+ * Keeps portraits shaped as a soft-edged square with rounded corners (NOT a circle!) so they
+ * match the rounded-square frame while dissolving gently into the parchment paper.
  */
 function applyFeatheredEdgeMask(ctx, size) {
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = size;
+  maskCanvas.height = size;
+  const mCtx = maskCanvas.getContext("2d");
+
+  const inset = size * 0.07;
+  const innerSize = size - inset * 2;
+  const cornerR = size * 0.14;
+
+  // Soft Gaussian feather around a rounded-square silhouette
+  mCtx.save();
+  if ("filter" in mCtx) {
+    mCtx.filter = `blur(${Math.max(4, Math.round(size * 0.028))}px)`;
+  }
+  mCtx.fillStyle = "#000000";
+  roundRectPath(mCtx, inset, inset, innerSize, innerSize, cornerR);
+  mCtx.fill();
+  mCtx.restore();
+
+  // Fallback soft inner stroke for browsers where ctx.filter is unavailable
+  if (!("filter" in mCtx)) {
+    mCtx.fillStyle = "#000000";
+    roundRectPath(mCtx, inset, inset, innerSize, innerSize, cornerR);
+    mCtx.fill();
+  }
+
   ctx.save();
   ctx.globalCompositeOperation = "destination-in";
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.48,
-    size * 0.30,
-    size * 0.5,
-    size * 0.5,
-    size * 0.50
-  );
-  grad.addColorStop(0, "rgba(0, 0, 0, 1)");
-  grad.addColorStop(0.74, "rgba(0, 0, 0, 0.96)");
-  grad.addColorStop(0.90, "rgba(0, 0, 0, 0.48)");
-  grad.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(maskCanvas, 0, 0);
   ctx.restore();
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
 }
 
 function drawStylizedBustFallback(ctx, username, size, isColor) {
