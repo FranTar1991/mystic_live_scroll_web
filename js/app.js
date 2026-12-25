@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=27";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=27";
-import { EulerTikTokClient } from "./eulerClient.js?v=27";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=27";
-import { AudioController } from "./audio.js?v=27";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=27";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=27";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=27";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=28";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=28";
+import { EulerTikTokClient } from "./eulerClient.js?v=28";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=28";
+import { AudioController } from "./audio.js?v=28";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=28";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=28";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=28";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -679,7 +679,11 @@ class MysticStandardWebApp {
       this._clearJoinCues();
     }
     this._resizeCanvas();
-    window.setTimeout(() => this._resizeCanvas(), 380);
+    if (this.gameMode === "insects") this.insectGame.resize();
+    window.setTimeout(() => {
+      this._resizeCanvas();
+      if (this.gameMode === "insects") this.insectGame.resize();
+    }, 380);
   }
 
   _clearJoinCues() {
@@ -1603,12 +1607,18 @@ class MysticStandardWebApp {
             this._renderRanking();
 
             if (this.gameMode === "insects") {
-              // Insect Survival: show Top 10 Insect Collection Exhibition instead of pencil drawings!
+              // Insect Survival: expand to full-screen museum showcase for Top 10 Insect Collection!
               this.domain.rewardQueue = [];
-              this.insectGame.showTop10Exhibition(recap.top10, 7000, () => {
+              if (recap.top10.length > 0) {
+                this._setSpotlightMode("full");
+                this.insectGame.showTop10Exhibition(recap.top10, 7500, () => {
+                  this._setSpotlightMode("none");
+                  this.domain.checkReleaseRecapHold(false);
+                  this._updateTimerUI();
+                });
+              } else {
                 this.domain.checkReleaseRecapHold(false);
-                this._updateTimerUI();
-              });
+              }
             }
           }
           this._updateTimerUI();

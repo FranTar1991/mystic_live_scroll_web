@@ -248,6 +248,7 @@ export class InsectSurvivalGame {
         species: SPECIES_LIST[hash % SPECIES_LIST.length]
       };
     });
+    this.exhibitionDurationMs = durationMs;
     this.exhibitionEndsAtMs = performance.now() + durationMs;
     this.onExhibitionFinished = onDone;
   }
@@ -882,97 +883,227 @@ export class InsectSurvivalGame {
   }
 
   /**
-   * Top 10 Insect Collection / Entomology Case Showcase (replaces pencil drawing at 3-min reset!)
+   * Museum-grade Top 10 Insect Collection Exhibition (Full-Screen Showcase)
+   * - Top section: 3 tall hero specimen podium cards (#2, #1, #3) with centered avatar, pinned insect, name & points
+   * - Bottom section: Clean, non-overlapping specimen rows for #4..#10 with measured text truncation
+   * - Smooth bottom progress bar until next round starts
    */
   _renderTop10Exhibition(ctx, w, h) {
-    // Rich dark entomology display case backdrop
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#1c140e");
-    grad.addColorStop(1, "#0d0907");
-    ctx.fillStyle = grad;
+    // 1. Rich mahogany & dark velvet display case background
+    const bg = ctx.createRadialGradient(w * 0.5, h * 0.25, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
+    bg.addColorStop(0, "#2a1e15");
+    bg.addColorStop(0.6, "#17110d");
+    bg.addColorStop(1, "#0b0806");
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
+    // Ornate double brass display case frame
     ctx.strokeStyle = "rgba(253, 224, 71, 0.55)";
     ctx.lineWidth = 2;
-    roundRectPath(ctx, 6, 6, w - 12, h - 12, 10);
+    roundRectPath(ctx, 6, 6, w - 12, h - 12, 12);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(253, 224, 71, 0.18)";
+    ctx.lineWidth = 1;
+    roundRectPath(ctx, 11, 11, w - 22, h - 22, 9);
     ctx.stroke();
 
     // Header
     ctx.fillStyle = "#fde047";
-    ctx.font = "900 13px Outfit, sans-serif";
+    ctx.font = "900 14px Outfit, sans-serif";
     ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    ctx.fillText("🏆 TOP 10 · COLECCIÓN DE INSECTOS", w * 0.5, 14);
+    ctx.textBaseline = "middle";
+    ctx.fillText("🏆 TOP 10 · COLECCIÓN DE INSECTOS", w * 0.5, 28);
 
     const list = this.exhibitionEntries || [];
-    const cols = 2;
-    const rows = 5;
-    const padX = 12;
-    const topY = 38;
-    const availW = w - padX * 2;
-    const availH = h - topY - 12;
-    const cellW = (availW - 8) / cols;
-    const cellH = (availH - (rows - 1) * 6) / rows;
+    const padX = 16;
+    const contentW = w - padX * 2;
 
-    for (let i = 0; i < Math.min(10, list.length); i++) {
-      const item = list[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const cx = padX + col * (cellW + 8);
-      const cy = topY + row * (cellH + 6);
+    // 2. HERO TOP 3 PODIUM SECTION (#2 left, #1 center elevated, #3 right)
+    const heroTop = 48;
+    const hasRest = list.length > 3;
+    const heroH = hasRest ? Math.min(205, h * 0.34) : Math.min(270, h * 0.55);
+    const gap = 8;
+    const cardW = (contentW - gap * 2) / 3;
+
+    const podiumOrder = [
+      { idx: 1, col: 0, medal: "🥈", border: "#22d3ee", lift: 10 },
+      { idx: 0, col: 1, medal: "👑", border: "#fde047", lift: 0 },
+      { idx: 2, col: 2, medal: "🥉", border: "#f472b6", lift: 14 }
+    ];
+
+    for (const slot of podiumOrder) {
+      const item = list[slot.idx];
+      if (!item) continue;
+
+      const x = padX + slot.col * (cardW + gap);
+      const y = heroTop + slot.lift;
+      const ch = heroH - slot.lift;
+      const cx = x + cardW * 0.5;
       const skin = TIER_SKINS[item.highestTier || "viewer"] || TIER_SKINS.viewer;
 
-      // Specimen pinned card
-      ctx.fillStyle = i < 3 ? "rgba(45, 31, 18, 0.92)" : "rgba(26, 20, 16, 0.88)";
-      roundRectPath(ctx, cx, cy, cellW, cellH, 8);
+      // Specimen velvet card
+      const cardBg = ctx.createLinearGradient(x, y, x, y + ch);
+      cardBg.addColorStop(0, slot.idx === 0 ? "rgba(74, 48, 16, 0.85)" : "rgba(38, 28, 22, 0.90)");
+      cardBg.addColorStop(1, "rgba(16, 12, 10, 0.95)");
+      ctx.fillStyle = cardBg;
+      roundRectPath(ctx, x, y, cardW, ch, 12);
       ctx.fill();
-      ctx.strokeStyle = i === 0 ? "#fde047" : (i === 1 ? "#22d3ee" : (i === 2 ? "#f472b6" : "rgba(255,255,255,0.16)"));
-      ctx.lineWidth = i < 3 ? 1.5 : 1;
+      ctx.strokeStyle = slot.border;
+      ctx.lineWidth = slot.idx === 0 ? 2 : 1.3;
       ctx.stroke();
 
-      // Pinned insect illustration on left side of card
-      const insX = cx + 22;
-      const insY = cy + cellH * 0.54;
-      ctx.save();
-      ctx.translate(insX, insY);
-      ctx.rotate(-Math.PI * 0.35);
-      drawInsectBody(ctx, item.species, Math.min(14, cellH * 0.24), skin, 0, 0, item.highestTier === "superBig");
-      ctx.restore();
-
-      // Owner avatar circle
-      const avX = cx + cellW - 18;
-      const avY = cy + cellH * 0.5;
-      const avR = Math.min(13, cellH * 0.28);
-      const avImg = this.avatarCache.get(item.key);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-      ctx.clip();
-      if (avImg && avImg.naturalWidth > 0) {
-        ctx.drawImage(avImg, avX - avR, avY - avR, avR * 2, avR * 2);
-      } else {
-        ctx.fillStyle = skin.bodyPrimary;
-        ctx.fillRect(avX - avR, avY - avR, avR * 2, avR * 2);
-      }
-      ctx.restore();
-      ctx.beginPath();
-      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-      ctx.strokeStyle = skin.ringColor;
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-
-      // Rank + Username + Points
-      const rankLabel = i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : `#${i + 1}`));
-      ctx.fillStyle = "#f8fafc";
-      ctx.font = "800 10px Outfit, sans-serif";
-      ctx.textAlign = "left";
+      // Medal + Rank label
+      ctx.fillStyle = slot.border;
+      ctx.font = "900 11px Outfit, sans-serif";
+      ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`${rankLabel} ${item.username.slice(0, 10)}`, cx + 40, cy + cellH * 0.36);
+      ctx.fillText(`${slot.medal} #${slot.idx + 1}`, cx, y + 14);
 
+      // Centered crisp Profile Picture
+      const avR = Math.max(18, Math.min(26, cardW * 0.25, ch * 0.16));
+      const avY = y + 26 + avR;
+      this._drawCircularAvatar(ctx, cx, avY, avR, item, skin, slot.border);
+
+      // Centered pinned insect specimen right below avatar
+      const insY = avY + avR + Math.max(20, ch * 0.16);
+      const insScale = Math.max(12, Math.min(18, cardW * 0.16, ch * 0.105));
+      ctx.save();
+      ctx.translate(cx, insY);
+      // Subtle specimen pin dot
+      ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.beginPath();
+      ctx.arc(0, 0, insScale * 1.15, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
+      ctx.fill();
+      ctx.rotate(-Math.PI * 0.42);
+      drawInsectBody(ctx, item.species, insScale, skin, 0, 0, item.highestTier === "superBig");
+      ctx.restore();
+
+      // Username (cleanly truncated to fit inside card width)
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "800 10.5px Outfit, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const safeName = truncateText(ctx, item.username, cardW - 12);
+      ctx.fillText(safeName, cx, y + ch - 27);
+
+      // Points capsule
+      const ptsText = `${item.totalPoints} pts`;
+      ctx.font = "900 9.5px Outfit, sans-serif";
+      const pw = Math.min(cardW - 12, ctx.measureText(ptsText).width + 14);
+      ctx.fillStyle = "rgba(253, 224, 71, 0.16)";
+      roundRectPath(ctx, cx - pw * 0.5, y + ch - 18, pw, 14, 999);
+      ctx.fill();
       ctx.fillStyle = "#fde68a";
-      ctx.font = "800 9.5px Outfit, sans-serif";
-      ctx.fillText(`${item.totalPoints} pts`, cx + 40, cy + cellH * 0.68);
+      ctx.fillText(ptsText, cx, y + ch - 10.5);
     }
+
+    // 3. RANKS #4..#10 CLEAN SPECIMEN LIST (Full-width single column — spacious & zero overlap!)
+    if (hasRest) {
+      const rest = list.slice(3, 10);
+      const listTop = heroTop + heroH + 14;
+      const listBottom = h - 22;
+      const availH = Math.max(100, listBottom - listTop);
+      const rowGap = 6;
+      const rowH = Math.min(46, (availH - rowGap * (rest.length - 1)) / Math.max(1, rest.length));
+
+      for (let i = 0; i < rest.length; i++) {
+        const item = rest[i];
+        const rankNum = i + 4;
+        const ry = listTop + i * (rowH + rowGap);
+        const cy = ry + rowH * 0.5;
+        const skin = TIER_SKINS[item.highestTier || "viewer"] || TIER_SKINS.viewer;
+
+        // Row card
+        ctx.fillStyle = "rgba(28, 21, 17, 0.90)";
+        roundRectPath(ctx, padX, ry, contentW, rowH, 10);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Column 1: Rank badge
+        ctx.fillStyle = "#a5f3fc";
+        ctx.font = "900 11px Outfit, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`#${rankNum}`, padX + 18, cy);
+
+        // Column 2: Crisp circular profile picture
+        const avR = Math.max(12, Math.min(16, rowH * 0.37));
+        const avX = padX + 38 + avR;
+        this._drawCircularAvatar(ctx, avX, cy, avR, item, skin, skin.ringColor);
+
+        // Column 3: Username + Points (strictly bounded between avatar and insect!)
+        const textLeft = avX + avR + 10;
+        const insectZoneW = 48;
+        const textMaxW = Math.max(40, padX + contentW - insectZoneW - textLeft - 6);
+
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "800 11.5px Outfit, sans-serif";
+        ctx.fillText(truncateText(ctx, item.username, textMaxW), textLeft, cy - 6.5);
+
+        ctx.fillStyle = "#fde68a";
+        ctx.font = "800 10px Outfit, sans-serif";
+        ctx.fillText(`${item.totalPoints} pts`, textLeft, cy + 7.5);
+
+        // Column 4: Cleanly pinned insect specimen on far right
+        const insX = padX + contentW - 24;
+        const insScale = Math.max(10, Math.min(14, rowH * 0.30));
+        ctx.save();
+        ctx.translate(insX, cy);
+        ctx.rotate(-Math.PI * 0.35);
+        drawInsectBody(ctx, item.species, insScale, skin, 0, 0, item.highestTier === "superBig");
+        ctx.restore();
+      }
+    }
+
+    // 4. Subtle countdown progress bar at bottom
+    const totalMs = this.exhibitionDurationMs || 7000;
+    const remFrac = Math.max(0, Math.min(1, (this.exhibitionEndsAtMs - performance.now()) / totalMs));
+    const barW = contentW;
+    const barY = h - 13;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+    roundRectPath(ctx, padX, barY, barW, 4, 999);
+    ctx.fill();
+    ctx.fillStyle = "#fde047";
+    roundRectPath(ctx, padX, barY, barW * remFrac, 4, 999);
+    ctx.fill();
+  }
+
+  _drawCircularAvatar(ctx, cx, cy, r, item, skin, ringColor) {
+    const avImg = this.avatarCache.get(item.key);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#111827";
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
+    ctx.clip();
+    if (avImg && avImg.naturalWidth > 0) {
+      ctx.drawImage(avImg, cx - (r - 1.5), cy - (r - 1.5), (r - 1.5) * 2, (r - 1.5) * 2);
+    } else {
+      ctx.fillStyle = skin.bodyPrimary;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `800 ${Math.round(r * 0.9)}px Outfit, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText((item.username || "?").slice(0, 1).toUpperCase(), cx, cy + 0.5);
+    }
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
   }
 
   _inView(wx, wy, margin) {
@@ -1269,6 +1400,16 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, rad);
   ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
+}
+
+function truncateText(ctx, text, maxWidth) {
+  const raw = String(text || "");
+  if (ctx.measureText(raw).width <= maxWidth) return raw;
+  let cut = raw;
+  while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  return `${cut}…`;
 }
 
 function hashString(str) {
