@@ -1,5 +1,5 @@
 import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js";
-import { StandardScrollDomain, StandardViewerSheetPlanner } from "./domain.js";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS } from "./domain.js";
 import { EulerTikTokClient } from "./eulerClient.js";
 import { preparePortraitCanvas } from "./sketchProcessor.js";
 import { AudioController } from "./audio.js";
@@ -7,7 +7,6 @@ import { AudioController } from "./audio.js";
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
 const HAND_TIP_NORM_Y = 297 / 360;
-const FALLBACK_AVATAR = "./assets/default-portrait.jpg";
 
 class MysticStandardWebApp {
   constructor() {
@@ -15,12 +14,20 @@ class MysticStandardWebApp {
     this.stageEl = document.getElementById("stage");
     this.giftFlashEl = document.getElementById("gift-flash");
     this.podiumEmptyBannerEl = document.getElementById("podium-empty-banner");
-    this.podiumRackEl = document.getElementById("podium-rack");
+    this.podiumCarouselEl = document.getElementById("podium-carousel");
+    this.podiumTrackEl = document.getElementById("podium-track");
+
     this.rankingPanelEl = document.getElementById("ranking-panel");
     this.rankingViewportEl = document.getElementById("ranking-viewport");
     this.rankingListEl = document.getElementById("ranking-list");
     this.rankingEmptyEl = document.getElementById("ranking-empty");
     this.rankingCountEl = document.getElementById("ranking-count");
+
+    // Timer + Likes & Comments Counters
+    this.timerPillEl = document.getElementById("timer-pill");
+    this.timerTextEl = document.getElementById("timer-text");
+    this.likesCountEl = document.getElementById("likes-count");
+    this.commentsCountEl = document.getElementById("comments-count");
 
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
@@ -66,7 +73,9 @@ class MysticStandardWebApp {
     this.client = new EulerTikTokClient({
       onStatus: (status, message) => this._handleConnectionStatus(status, message),
       onMemberJoin: (user) => this._handleMemberJoin(user),
-      onGift: (gift) => this._handleGift(gift)
+      onGift: (gift) => this._handleGift(gift),
+      onLike: (like) => this._handleLike(like),
+      onComment: (comment) => this._handleComment(comment)
     });
 
     // Runtime State
@@ -76,9 +85,9 @@ class MysticStandardWebApp {
 
     // Sheet State
     this.sheetMode = "empty"; // "empty" | "viewers" | "gift"
-    this.completedSlots = []; // Completed portraits currently visible on this sheet
-    this.viewerPlacements = []; // Normalized placements for StandardViewerSheetPlanner
-    this.activeDraw = null; // Currently animating portrait job
+    this.completedSlots = [];
+    this.viewerPlacements = [];
+    this.activeDraw = null;
     this.holdUntilMs = 0;
 
     // Join Cue Bubbles & Shoutout
@@ -89,6 +98,10 @@ class MysticStandardWebApp {
     this.rankingScrollDir = 1;
     this.rankingUserPausedUntil = 0;
 
+    // Throttled timer/podium housekeeping
+    this.lastTimerText = "";
+    this.lastPodiumPruneMs = 0;
+
     // Animation Clock
     this.lastFrameTime = performance.now();
 
@@ -96,6 +109,8 @@ class MysticStandardWebApp {
     this._bindEvents();
     this._resizeCanvas();
     this._updateQueueUI();
+    this._updateEngagementCountersUI();
+    this._updateTimerUI();
     this._startMainLoop();
   }
 
@@ -108,7 +123,6 @@ class MysticStandardWebApp {
     this.inputApiKey.value = state.lastApiKey || "";
     this._renderSavedProfiles(state.profiles);
 
-    // Open connection drawer automatically on first launch if credentials are empty
     if (!state.lastUsername || !state.lastApiKey) {
       this._openDrawer();
     }
@@ -150,25 +164,27 @@ class MysticStandardWebApp {
   }
 
   _bindEvents() {
-    // Unlock mobile audio on any first tap
     const unlockOnce = () => {
       this.audio.unlock();
       window.removeEventListener("pointerdown", unlockOnce);
     };
     window.addEventListener("pointerdown", unlockOnce, { passive: true });
-
-    // Resize canvas crisply on orientation/window change
     window.addEventListener("resize", () => this._resizeCanvas());
 
-    // Play / Pause Drawings
+    // Play / Pause Drawings + Timer + Podium TTL
     this.btnPlayPause.addEventListener("click", () => {
       this.audio.unlock();
       this.isPaused = !this.isPaused;
       this._updatePlayPauseUI();
+      const nowMs = Date.now();
       if (this.isPaused) {
+        this.domain.pauseTopGifterTimers(nowMs);
         this.audio.stopDrawingLoop();
         this._hideArtistHand();
+      } else {
+        this.domain.resumeTopGifterTimers(nowMs);
       }
+      this._updateTimerUI();
     });
 
     // Bottom Bar Connect / Disconnect Toggle
@@ -187,7 +203,6 @@ class MysticStandardWebApp {
       }
     });
 
-    // Open / Close Config Drawer
     this.btnOpenConfig.addEventListener("click", () => {
       this.audio.unlock();
       if (this.connectDrawerEl.classList.contains("hidden")) {
@@ -199,14 +214,12 @@ class MysticStandardWebApp {
 
     this.btnCloseDrawer.addEventListener("click", () => this._closeDrawer());
 
-    // Toggle API Key Visibility
     this.btnToggleKey.addEventListener("click", () => {
       const showing = this.inputApiKey.type === "text";
       this.inputApiKey.type = showing ? "password" : "text";
       this.btnToggleKey.textContent = showing ? "👁️" : "🙈";
     });
 
-    // Form Submit (Connect / Disconnect)
     this.connectFormEl.addEventListener("submit", (e) => {
       e.preventDefault();
       this.audio.unlock();
@@ -219,7 +232,6 @@ class MysticStandardWebApp {
       this._submitConnect(user, key);
     });
 
-    // Pause ranking auto-scroll briefly when user scrolls manually
     const pauseScroll = () => {
       this.rankingUserPausedUntil = performance.now() + 5000;
     };
@@ -239,7 +251,6 @@ class MysticStandardWebApp {
       return;
     }
 
-    // Persist username + API key immediately in localStorage
     const saved = saveCredentials(username, apiKey);
     this.inputUsername.value = saved.lastUsername;
     this.inputApiKey.value = saved.lastApiKey;
@@ -323,25 +334,45 @@ class MysticStandardWebApp {
     if (!result) return;
 
     this._updateQueueUI();
-    this._renderRankingAndPodium();
+    this._renderRanking();
 
+    // Silent join (no sound when a new person joins, per user request)
     if (result.isFreshJoin) {
-      this.audio.playSfx("arrival");
       this._spawnJoinCue(result.entry.username, result.entry.avatarUrl);
     }
   }
 
-  _handleGift({ username, avatarUrl, coins, giftName, repeatCount }) {
-    const result = this.domain.recordGift({ username, avatarUrl, coins, giftName, repeatCount });
+  _handleLike({ username, avatarUrl, likeCount, totalLikeCount }) {
+    this.domain.recordLike({ username, avatarUrl, likeCount, totalLikeCount });
+    this._updateEngagementCountersUI();
+    this._renderRanking();
+  }
+
+  _handleComment({ username, avatarUrl }) {
+    this.domain.recordComment({ username, avatarUrl });
+    this._updateEngagementCountersUI();
+    this._renderRanking();
+  }
+
+  _handleGift({ username, avatarUrl, coins, giftName, giftIconUrl, repeatCount }) {
+    const result = this.domain.recordGift({
+      username,
+      avatarUrl,
+      coins,
+      giftName,
+      giftIconUrl,
+      repeatCount,
+      isPaused: this.isPaused
+    });
     if (!result) return;
 
     this._updateQueueUI();
-    this._renderRankingAndPodium();
+    this._renderPodiumCarousel();
+    this._renderRanking();
     this._triggerGiftEffects(result.job, result.tier);
   }
 
   _triggerGiftEffects(job, tier) {
-    // SFX based on tier
     if (tier.key === "superBig") {
       this.audio.playSfx("legendary");
       this.audio.playSfx("fanfare");
@@ -353,7 +384,6 @@ class MysticStandardWebApp {
       this.audio.playSfx("rose");
     }
 
-    // Impact Flash + Screen Shake
     this.giftFlashEl.classList.remove("active");
     void this.giftFlashEl.offsetWidth;
     this.giftFlashEl.classList.add("active");
@@ -362,7 +392,6 @@ class MysticStandardWebApp {
     void this.stageEl.offsetWidth;
     this.stageEl.classList.add("shake-impact");
 
-    // Tier Shout-Out Banner
     this.shoutoutBannerEl.className = `shoutout-banner tier-${tier.key}`;
     this.shoutoutTierEl.textContent = tier.label;
     this.shoutoutUserEl.textContent = job.username;
@@ -377,7 +406,7 @@ class MysticStandardWebApp {
   }
 
   /* =========================================================
-     PODIUM, RANKING & QUEUE UI
+     TIMER, LIKES/COMMENTS, PODIUM CAROUSEL & RANKING UI
      ========================================================= */
   _updateQueueUI() {
     const { gifts, viewers } = this.domain.getQueueCounts();
@@ -385,53 +414,56 @@ class MysticStandardWebApp {
     this.queueViewersCountEl.textContent = String(viewers);
   }
 
-  _renderRankingAndPodium() {
-    const ranked = this.domain.getRankedParticipants();
-    const top3 = this.domain.getTop3Podium();
+  _updateEngagementCountersUI() {
+    this.likesCountEl.textContent = formatCompactCount(this.domain.totalLikes);
+    this.commentsCountEl.textContent = formatCompactCount(this.domain.totalComments);
+  }
 
-    // 1. Podium
-    if (top3.length === 0) {
+  _updateTimerUI() {
+    const text = this.domain.getFormattedTimer();
+    const isUrgent = this.domain.remainingSeconds <= 15;
+    if (text !== this.lastTimerText) {
+      this.lastTimerText = text;
+      this.timerTextEl.textContent = text;
+    }
+    this.timerPillEl.classList.toggle("is-paused", this.isPaused);
+    this.timerPillEl.classList.toggle("is-urgent", isUrgent && !this.isPaused);
+  }
+
+  /**
+   * Standard Mode Top Gifters Podium Carousel (matches StandardTopGiftersCarouselView in Swift)
+   */
+  _renderPodiumCarousel() {
+    const items = this.domain.topGifters;
+
+    if (!items || items.length === 0) {
       this.podiumEmptyBannerEl.classList.remove("hidden");
-      this.podiumRackEl.classList.add("hidden");
-    } else {
-      this.podiumEmptyBannerEl.classList.add("hidden");
-      this.podiumRackEl.classList.remove("hidden");
-      const slots = [
-        { rank: 2, crown: "🥈", entry: top3[1] || null },
-        { rank: 1, crown: "👑", entry: top3[0] || null },
-        { rank: 3, crown: "🥉", entry: top3[2] || null }
-      ];
-      this.podiumRackEl.innerHTML = slots
-        .map(({ rank, crown, entry }) => {
-          if (!entry) {
-            return `
-              <div class="podium-card rank-${rank} empty-slot">
-                <div class="podium-crown">${crown}</div>
-                <div class="podium-avatar-wrap">
-                  <img class="podium-avatar" src="${FALLBACK_AVATAR}" alt="" />
-                </div>
-                <div class="podium-name">Disponible</div>
-                <div class="podium-score">—</div>
-              </div>
-            `;
-          }
-          const src = entry.avatarUrl || FALLBACK_AVATAR;
-          return `
-            <div class="podium-card rank-${rank}">
-              <div class="podium-crown">${crown}</div>
-              <div class="podium-avatar-wrap">
-                <img class="podium-avatar" src="${escapeAttr(src)}" alt="" onerror="this.src='${FALLBACK_AVATAR}'" />
-              </div>
-              <div class="podium-name">${escapeHtml(entry.username)}</div>
-              <div class="podium-score">${entry.totalCoins} 🪙</div>
-            </div>
-          `;
-        })
-        .join("");
+      this.podiumCarouselEl.classList.add("hidden");
+      this.podiumTrackEl.innerHTML = "";
+      return;
     }
 
-    // 2. Ranking (strictly unique #1, #2, #3...)
+    this.podiumEmptyBannerEl.classList.add("hidden");
+    this.podiumCarouselEl.classList.remove("hidden");
+
+    const isScrolling = items.length > 5;
+    this.podiumCarouselEl.classList.toggle("is-marquee", isScrolling);
+
+    const chipsHtml = items.map((gifter) => renderPodiumChipHtml(gifter)).join("");
+    if (isScrolling) {
+      const durationSec = Math.max(12, items.length * 2.6);
+      this.podiumTrackEl.style.setProperty("--podium-duration", `${durationSec}s`);
+      this.podiumTrackEl.innerHTML = `<div class="podium-group">${chipsHtml}</div><div class="podium-group">${chipsHtml}</div>`;
+    } else {
+      this.podiumTrackEl.style.removeProperty("--podium-duration");
+      this.podiumTrackEl.innerHTML = `<div class="podium-group centered">${chipsHtml}</div>`;
+    }
+  }
+
+  _renderRanking() {
+    const ranked = this.domain.getRankedParticipants();
     this.rankingCountEl.textContent = String(ranked.length);
+
     if (ranked.length === 0) {
       this.rankingEmptyEl.classList.remove("hidden");
       this.rankingListEl.innerHTML = "";
@@ -442,17 +474,20 @@ class MysticStandardWebApp {
     const visibleSlice = ranked.slice(0, 60);
     this.rankingListEl.innerHTML = visibleSlice
       .map((p) => {
-        const src = p.avatarUrl || FALLBACK_AVATAR;
-        const topCls = p.rank <= 3 ? `rank-top-${p.rank}` : "";
-        const metaText = p.totalCoins > 0 ? `${p.totalCoins} 🪙` : "En vivo";
-        const metaCls = p.totalCoins > 0 ? "rank-meta" : "rank-meta viewer-only";
+        const topCls = p.rank <= 3 ? `rank-top-${p.rank}` : (p.rank <= 10 ? "rank-top-10" : "");
+        const rankLabel = p.rank === 1 ? "🥇" : p.rank === 2 ? "🥈" : p.rank === 3 ? "🥉" : `#${p.rank}`;
+        const ptsText = p.totalPoints > 0 ? `${formatCompactCount(p.totalPoints)} pts` : "En vivo";
+        const metaCls = p.totalPoints > 0 ? "rank-meta" : "rank-meta viewer-only";
+        const avatarHtml = p.avatarUrl
+          ? `<img class="rank-avatar" src="${escapeAttr(p.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
+          : `<span class="rank-avatar-initial">${escapeHtml(p.username.slice(0, 1).toUpperCase())}</span>`;
         return `
           <li class="ranking-item tier-${p.highestTier} ${topCls}">
-            <span class="rank-num">#${p.rank}</span>
-            <img class="rank-avatar" src="${escapeAttr(src)}" alt="" onerror="this.src='${FALLBACK_AVATAR}'" />
+            <span class="rank-num">${rankLabel}</span>
+            ${avatarHtml}
             <div class="rank-info">
               <span class="rank-name">${escapeHtml(p.username)}</span>
-              <span class="${metaCls}">${metaText}</span>
+              <span class="${metaCls}">${ptsText}</span>
             </div>
           </li>
         `;
@@ -479,11 +514,10 @@ class MysticStandardWebApp {
 
     const el = document.createElement("div");
     el.className = "join-cue-bubble";
-    const imgSrc = avatarUrl || FALLBACK_AVATAR;
-    el.innerHTML = `
-      <img src="${escapeAttr(imgSrc)}" alt="" onerror="this.src='${FALLBACK_AVATAR}'" />
-      <span>${escapeHtml(username)}</span>
-    `;
+    const imgHtml = avatarUrl
+      ? `<img src="${escapeAttr(avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
+      : `<span class="join-initial">${escapeHtml(username.slice(0, 1).toUpperCase())}</span>`;
+    el.innerHTML = `${imgHtml}<span>${escapeHtml(username)}</span>`;
     this.joinCueLayerEl.appendChild(el);
 
     this.activeJoinCues.push({
@@ -508,7 +542,6 @@ class MysticStandardWebApp {
         this.activeJoinCues.splice(i, 1);
         continue;
       }
-      // Ease-in-out cubic along quadratic Bezier arc
       const u = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       const inv = 1 - u;
       const x = inv * inv * cue.startX + 2 * inv * u * cue.ctrlX + u * u * cue.endX;
@@ -524,7 +557,7 @@ class MysticStandardWebApp {
   }
 
   /* =========================================================
-     PARCHMENT CANVAS, PAGE FLIP & SYNCED ARTIST HAND
+     PARCHMENT CANVAS, PAGE FLIP & FULL-SCALE ARTIST HAND
      ========================================================= */
   _resizeCanvas() {
     const rect = this.paperSheetEl.getBoundingClientRect();
@@ -582,25 +615,23 @@ class MysticStandardWebApp {
 
       let placement;
       if (isGift) {
-        // Dedicated full-sheet framed color portrait for gifts
         if (this.sheetMode !== "empty" || this.completedSlots.length > 0) {
           this._flipToFreshSheet("gift");
         } else {
           this.sheetMode = "gift";
         }
-        const side = Math.min(sheetW * 0.78, sheetH * 0.56);
+        const side = Math.min(sheetW * 0.80, sheetH * 0.58);
         const normW = side / sheetW;
         const normH = side / sheetH;
         const sigH = Math.max(0.08, (side * 0.22) / sheetH);
         placement = {
           normCenterX: 0.5,
-          normCenterY: 0.44,
+          normCenterY: 0.46,
           normWidth: normW,
           normPortraitHeight: normH,
           normSignatureHeight: sigH
         };
       } else {
-        // Shared multi-portrait B&W viewer sheet
         if (this.sheetMode === "gift") {
           this._flipToFreshSheet("viewers");
         } else if (this.sheetMode === "empty") {
@@ -629,7 +660,6 @@ class MysticStandardWebApp {
         size: isGift ? 360 : 240
       });
 
-      // Offscreen reveal buffer for smooth progressive brush stamping
       const revealCanvas = document.createElement("canvas");
       revealCanvas.width = portraitCanvas.width;
       revealCanvas.height = portraitCanvas.height;
@@ -644,9 +674,7 @@ class MysticStandardWebApp {
         progress: 0,
         lastBrushProgress: 0,
         durationMs: job.tier.revealMs,
-        signatureProgress: 0,
-        lastTipNormX: placement.normCenterX,
-        lastTipNormY: placement.normCenterY
+        signatureProgress: 0
       };
     } finally {
       this.isBusyStartingJob = false;
@@ -666,12 +694,10 @@ class MysticStandardWebApp {
     let tipY = box.y + box.h * 0.5;
 
     if (draw.progress < 0.82) {
-      // Phase 1: Portrait sketch/color reveal
       this.audio.startDrawingLoop("sketch");
       const portraitT = draw.progress / 0.82;
       const prevT = draw.lastBrushProgress;
 
-      // Stamp multiple micro-steps along serpentine path so reveal is silky smooth
       const steps = 10;
       const rCtx = draw.revealCtx;
       const src = draw.portraitCanvas;
@@ -699,13 +725,11 @@ class MysticStandardWebApp {
       }
       draw.lastBrushProgress = portraitT;
     } else {
-      // Finish full portrait cleanly once entering signature phase
       if (draw.lastBrushProgress < 1) {
         draw.revealCtx.drawImage(draw.portraitCanvas, 0, 0);
         draw.lastBrushProgress = 1;
       }
 
-      // Phase 2: Signature writing left-to-right under the portrait
       this.audio.startDrawingLoop("signature");
       const sigT = Math.min(1, (draw.progress - 0.82) / 0.18);
       draw.signatureProgress = sigT;
@@ -717,10 +741,9 @@ class MysticStandardWebApp {
     }
 
     this._redrawSheet();
-    this._positionArtistHand(tipX, tipY, sheetW);
+    this._positionArtistHand(tipX, tipY);
 
     if (draw.progress >= 1) {
-      // Commit finished portrait to sheet
       this.completedSlots.push({
         job: draw.job,
         isGift: draw.isGift,
@@ -732,7 +755,6 @@ class MysticStandardWebApp {
       this._hideArtistHand();
       this._redrawSheet();
 
-      // Hold completed gift portrait longer so viewers admire it before next sheet
       this.holdUntilMs = now + (draw.isGift ? 2800 : 420);
     }
   }
@@ -742,13 +764,11 @@ class MysticStandardWebApp {
     const ctx = this.paperCtx;
     ctx.clearRect(0, 0, sheetW, sheetH);
 
-    // Draw all completed portraits on current sheet
     for (const slot of this.completedSlots) {
       const box = this._slotToPixels(slot.placement, sheetW, sheetH);
       this._drawPortraitSlot(ctx, slot.portraitCanvas, slot.job, slot.isGift, box, 1);
     }
 
-    // Draw active in-progress portrait on top
     if (this.activeDraw) {
       const box = this._slotToPixels(this.activeDraw.placement, sheetW, sheetH);
       this._drawPortraitSlot(
@@ -765,11 +785,10 @@ class MysticStandardWebApp {
   _drawPortraitSlot(ctx, sourceCanvas, job, isGift, box, signatureProgress) {
     ctx.save();
 
-    // Subtle hand-drawn border frame
     const pad = isGift ? 6 : 3;
     const radius = isGift ? 10 : 6;
     if (isGift) {
-      ctx.fillStyle = "rgba(255, 250, 240, 0.85)";
+      ctx.fillStyle = "rgba(255, 250, 240, 0.88)";
       roundRectPath(ctx, box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2, radius);
       ctx.fill();
       ctx.lineWidth = 2.4;
@@ -777,14 +796,12 @@ class MysticStandardWebApp {
       ctx.stroke();
     }
 
-    // Clipped portrait image
     ctx.save();
     roundRectPath(ctx, box.x, box.y, box.w, box.h, Math.max(4, radius - 2));
     ctx.clip();
     ctx.drawImage(sourceCanvas, box.x, box.y, box.w, box.h);
     ctx.restore();
 
-    // Subtle sketch frame for viewer slots
     if (!isGift) {
       ctx.lineWidth = 1;
       ctx.strokeStyle = "rgba(59, 47, 34, 0.35)";
@@ -792,13 +809,12 @@ class MysticStandardWebApp {
       ctx.stroke();
     }
 
-    // Gift tier pill above dedicated gift portrait
     if (isGift) {
       const pillText = `${job.tier.label.toUpperCase()} · ${job.coins} 🪙`;
       ctx.font = "800 11px Outfit, sans-serif";
       const tw = ctx.measureText(pillText).width + 18;
       const px = box.x + (box.w - tw) * 0.5;
-      const py = Math.max(28, box.y - 28);
+      const py = Math.max(42, box.y - 28);
       ctx.fillStyle = "rgba(18, 15, 34, 0.88)";
       roundRectPath(ctx, px, py, tw, 20, 999);
       ctx.fill();
@@ -811,7 +827,6 @@ class MysticStandardWebApp {
       ctx.fillText(pillText, box.x + box.w * 0.5, py + 10.5);
     }
 
-    // Handwritten cursive username (NO @ prefix) clipped progressively left-to-right
     if (signatureProgress > 0) {
       const fontSize = isGift ? Math.max(18, Math.round(box.w * 0.13)) : Math.max(12, Math.round(box.w * 0.19));
       ctx.font = `700 ${fontSize}px "Caveat", cursive`;
@@ -844,10 +859,10 @@ class MysticStandardWebApp {
   }
 
   /**
-   * Aligns artist-hand.png pencil tip pixel-accurately with (canvasX, canvasY).
-   * Flips horizontally when drawing on the left half of the sheet.
+   * Standard Mode full-scale Artist Hand (matches ArtistHandOverlayView: handW = 100% of stage width
+   * so the forearm extends naturally off the right side of the canvas while reaching across the paper).
    */
-  _positionArtistHand(canvasX, canvasY, sheetW) {
+  _positionArtistHand(canvasX, canvasY) {
     const stageRect = this.stageEl.getBoundingClientRect();
     const canvasRect = this.paperCanvas.getBoundingClientRect();
     if (stageRect.width <= 0 || canvasRect.width <= 0) return;
@@ -855,21 +870,19 @@ class MysticStandardWebApp {
     const targetX = canvasRect.left - stageRect.left + canvasX;
     const targetY = canvasRect.top - stageRect.top + canvasY;
 
-    const handW = Math.max(170, Math.min(265, stageRect.width * 0.56));
+    // Match desktop Standard Mode ratio: baseW = 450 on 450 stage (1.02x stage width)
+    const handW = stageRect.width * 1.02;
     const handH = handW * (360 / 540);
-    const isLeftSide = canvasX < sheetW * 0.36;
 
-    const tipOffsetX = isLeftSide ? (1 - HAND_TIP_NORM_X) * handW : HAND_TIP_NORM_X * handW;
+    const tipOffsetX = HAND_TIP_NORM_X * handW;
     const tipOffsetY = HAND_TIP_NORM_Y * handH;
 
     const left = targetX - tipOffsetX;
     const top = targetY - tipOffsetY;
 
     this.artistHandImgEl.style.width = `${handW}px`;
-    this.artistHandImgEl.style.opacity = "1";
-    this.artistHandImgEl.style.transform = isLeftSide
-      ? `translate3d(${left}px, ${top}px, 0) scaleX(-1)`
-      : `translate3d(${left}px, ${top}px, 0)`;
+    this.artistHandImgEl.style.opacity = "0.98";
+    this.artistHandImgEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
   }
 
   _hideArtistHand() {
@@ -877,7 +890,7 @@ class MysticStandardWebApp {
   }
 
   /* =========================================================
-     AUTO-SCROLLING RANKING + MAIN 60FPS LOOP
+     AUTO-SCROLLING RANKING + MAIN LOOP
      ========================================================= */
   _updateRankingAutoScroll(dtMs, now) {
     if (now < this.rankingUserPausedUntil) return;
@@ -909,6 +922,21 @@ class MysticStandardWebApp {
       this._updateRankingAutoScroll(dtMs, now);
 
       if (!this.isPaused) {
+        // Tick countdown timer when connected (or running)
+        if (this.connectionStatus === "connected") {
+          this.domain.tickTimer(dtMs / 1000);
+          this._updateTimerUI();
+        }
+
+        // Prune expired podium gifters once per second
+        const wallNow = Date.now();
+        if (wallNow - this.lastPodiumPruneMs > 1000) {
+          this.lastPodiumPruneMs = wallNow;
+          if (this.domain.pruneExpiredTopGifters(wallNow)) {
+            this._renderPodiumCarousel();
+          }
+        }
+
         if (this.activeDraw) {
           this._updateActiveDrawing(dtMs, now);
         } else {
@@ -925,6 +953,40 @@ class MysticStandardWebApp {
 /* =========================================================
    HELPERS
    ========================================================= */
+function renderPodiumChipHtml(gifter) {
+  const tier = GIFT_TIERS[gifter.category] || GIFT_TIERS.small;
+  const crownHtml = gifter.category === "superBig" ? `<span class="podium-crown">👑</span>` : "";
+  const streakHtml = gifter.giftStreakCount > 1
+    ? `<span class="podium-streak">×${gifter.giftStreakCount}</span>`
+    : "";
+  const avatarInner = gifter.avatarUrl
+    ? `<img class="podium-avatar" src="${escapeAttr(gifter.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
+    : `<span class="podium-avatar-initial">${escapeHtml(gifter.username.slice(0, 1).toUpperCase())}</span>`;
+  const giftBadgeInner = gifter.giftIconUrl
+    ? `<img src="${escapeAttr(gifter.giftIconUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.remove()" />`
+    : `<span>🎁</span>`;
+
+  return `
+    <div class="podium-chip tier-${gifter.category}">
+      <div class="podium-ring-wrap">
+        ${crownHtml}
+        <div class="podium-ring">${avatarInner}</div>
+        ${streakHtml}
+        <div class="podium-gift-badge">${giftBadgeInner}</div>
+      </div>
+      <div class="podium-tier-tag">${escapeHtml(tier.label.toUpperCase())}</div>
+      <div class="podium-user-pill">${escapeHtml(gifter.username)}</div>
+    </div>
+  `;
+}
+
+function formatCompactCount(num) {
+  const n = Math.max(0, Math.floor(Number(num) || 0));
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return String(n);
+}
+
 function serpentinePoint(u) {
   const clamped = Math.max(0, Math.min(1, u));
   const rows = 7;
@@ -962,7 +1024,6 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
-// Boot app
 window.addEventListener("DOMContentLoaded", () => {
   window.__mysticApp = new MysticStandardWebApp();
 });

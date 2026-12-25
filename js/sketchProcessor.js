@@ -1,27 +1,26 @@
 /**
- * Portrait Sketch & Color Processor + Feathered Brush Reveal
- * - Loads TikTok avatar with CORS anonymous when allowed
- * - Falls back cleanly to a hand-drawn charcoal/color monogram portrait if CDN blocks pixel reads
- * - Produces crisp offscreen canvases ready for progressive brush reveal on the parchment sheet
+ * Portrait Sketch & Color Processor (CORS-Free for TikTok CDN Avatars)
+ * - Loads TikTok CDN avatars WITHOUT crossOrigin so the browser never blocks them
+ * - Never calls getImageData() so tainted canvases work 100% smoothly in Safari & Chrome
+ * - Applies crisp B&W charcoal graphite styling using canvas filter + saturation composite
+ * - Only falls back to a stylized monogram if the viewer truly has no loadable avatar
  */
 
-const DEFAULT_PORTRAIT_SRC = "./assets/default-portrait.jpg";
-
-let fallbackImgPromise = null;
-
-function loadImage(url, anonymous = true) {
+function loadImageNoCors(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    if (anonymous) {
-      img.crossOrigin = "anonymous";
-    }
+    img.referrerPolicy = "no-referrer";
     const timer = window.setTimeout(() => {
       reject(new Error("Image load timeout"));
-    }, 4500);
+    }, 5500);
 
     img.onload = () => {
       window.clearTimeout(timer);
-      resolve(img);
+      if (img.naturalWidth > 0) {
+        resolve(img);
+      } else {
+        reject(new Error("Empty image"));
+      }
     };
     img.onerror = () => {
       window.clearTimeout(timer);
@@ -31,48 +30,37 @@ function loadImage(url, anonymous = true) {
   });
 }
 
-function getDefaultPortraitImage() {
-  if (!fallbackImgPromise) {
-    fallbackImgPromise = loadImage(DEFAULT_PORTRAIT_SRC, false).catch(() => null);
-  }
-  return fallbackImgPromise;
-}
-
 /**
- * Prepares a square portrait offscreen canvas (B&W charcoal sketch for viewers,
- * vibrant warm portrait for gifters).
+ * Prepares a square portrait offscreen canvas using the viewer's real TikTok profile picture:
+ * - B&W charcoal pencil sketch for free viewers
+ * - Warm studio color portrait for gifters
  */
 export async function preparePortraitCanvas({ avatarUrl, username, isColor, size = 280 }) {
   const off = document.createElement("canvas");
   off.width = size;
   off.height = size;
-  const ctx = off.getContext("2d", { willReadFrequently: !isColor });
+  const ctx = off.getContext("2d");
 
   let sourceImg = null;
   if (avatarUrl) {
     try {
-      sourceImg = await loadImage(avatarUrl, true);
+      sourceImg = await loadImageNoCors(avatarUrl);
     } catch {
       sourceImg = null;
     }
   }
 
-  if (!sourceImg) {
-    sourceImg = await getDefaultPortraitImage();
-  }
-
-  if (sourceImg && sourceImg.naturalWidth > 0) {
-    drawCoverSquare(ctx, sourceImg, size);
+  if (sourceImg) {
     if (!isColor) {
-      applyCharcoalSketchFilter(ctx, size);
+      drawCharcoalSketch(ctx, sourceImg, size);
     } else {
-      applyWarmColorFinish(ctx, size);
+      drawWarmColorPortrait(ctx, sourceImg, size);
     }
   } else {
     drawStylizedMonogramPortrait(ctx, username, size, isColor);
   }
 
-  // Soft vignette frame so portrait blends naturally onto parchment
+  // Soft edge vignette so portrait blends naturally onto parchment paper
   const grad = ctx.createRadialGradient(
     size * 0.5,
     size * 0.5,
@@ -82,7 +70,7 @@ export async function preparePortraitCanvas({ avatarUrl, username, isColor, size
     size * 0.52
   );
   grad.addColorStop(0, "rgba(0,0,0,0)");
-  grad.addColorStop(1, isColor ? "rgba(38,24,12,0.22)" : "rgba(56,42,26,0.28)");
+  grad.addColorStop(1, isColor ? "rgba(38,24,12,0.20)" : "rgba(56,42,26,0.26)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
@@ -98,55 +86,59 @@ function drawCoverSquare(ctx, img, size) {
   ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
 }
 
-function applyCharcoalSketchFilter(ctx, size) {
-  try {
-    const imgData = ctx.getImageData(0, 0, size, size);
-    const data = imgData.data;
-
-    // Convert to high-contrast warm graphite sketch
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-
-      // Boost sketch contrast and paper highlights
-      lum = (lum - 128) * 1.42 + 138;
-      lum = Math.max(18, Math.min(246, lum));
-
-      // Slight warm charcoal tint so it sits organically on cream parchment
-      data[i] = Math.min(255, lum * 1.02);
-      data[i + 1] = lum * 0.99;
-      data[i + 2] = lum * 0.93;
-    }
-
-    ctx.putImageData(imgData, 0, 0);
-
-    // Subtle diagonal pencil cross-hatch overlay
-    ctx.save();
-    ctx.strokeStyle = "rgba(42, 33, 24, 0.09)";
-    ctx.lineWidth = 1;
-    for (let x = -size; x < size * 2; x += 9) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + size * 0.45, size);
-      ctx.stroke();
-    }
-    ctx.restore();
-  } catch {
-    // Tainted canvas fallback: apply grayscale via CSS-like composite
-    ctx.save();
-    ctx.globalCompositeOperation = "saturation";
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, size, size);
-    ctx.restore();
+/**
+ * Tainted-canvas-safe B&W charcoal graphite sketch (zero getImageData calls).
+ * Works across iOS Safari, Android Chrome, and Desktop browsers with TikTok CDN images.
+ */
+function drawCharcoalSketch(ctx, img, size) {
+  ctx.save();
+  // Use hardware canvas filter where supported (Chrome, Firefox, Safari 18+)
+  if ("filter" in ctx) {
+    ctx.filter = "grayscale(100%) contrast(148%) brightness(108%)";
   }
+  drawCoverSquare(ctx, img, size);
+  ctx.filter = "none";
+  ctx.restore();
+
+  // Guaranteed grayscale fallback for older Safari versions where ctx.filter is ignored
+  ctx.save();
+  ctx.globalCompositeOperation = "saturation";
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, size, size);
+  ctx.restore();
+
+  // Subtle warm paper-charcoal tone
+  ctx.save();
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = "rgba(244, 236, 218, 0.32)";
+  ctx.fillRect(0, 0, size, size);
+  ctx.restore();
+
+  // Fine diagonal pencil shading strokes
+  ctx.save();
+  ctx.strokeStyle = "rgba(38, 30, 22, 0.09)";
+  ctx.lineWidth = 1;
+  for (let x = -size; x < size * 2; x += 9) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + size * 0.45, size);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
-function applyWarmColorFinish(ctx, size) {
+function drawWarmColorPortrait(ctx, img, size) {
+  ctx.save();
+  if ("filter" in ctx) {
+    ctx.filter = "contrast(106%) saturate(112%)";
+  }
+  drawCoverSquare(ctx, img, size);
+  ctx.filter = "none";
+  ctx.restore();
+
   ctx.save();
   ctx.globalCompositeOperation = "soft-light";
-  ctx.fillStyle = "rgba(255, 224, 178, 0.16)";
+  ctx.fillStyle = "rgba(255, 224, 178, 0.14)";
   ctx.fillRect(0, 0, size, size);
   ctx.restore();
 }
@@ -157,7 +149,7 @@ function drawStylizedMonogramPortrait(ctx, username, size, isColor) {
   ctx.fillRect(0, 0, size, size);
 
   ctx.fillStyle = isColor ? "rgba(255,255,255,0.92)" : "#33291f";
-  ctx.font = `800 ${Math.round(size * 0.42)}px Outfit, sans-serif`;
+  ctx.font = `800 ${Math.round(size * 0.40)}px Outfit, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const initials = (username || "?").slice(0, 2).toUpperCase();

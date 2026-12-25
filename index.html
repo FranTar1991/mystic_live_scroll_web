@@ -24,7 +24,7 @@
       <!-- Gift Impact Radial Shockwave Flash -->
       <div id="gift-flash" class="gift-flash" aria-hidden="true"></div>
 
-      <!-- TOP: Podium / Empty Marquee Banner -->
+      <!-- TOP: Standard Mode Top Gifters Podium Carousel / Empty Marquee Banner -->
       <header id="podium-section" class="podium-section">
         <div id="podium-empty-banner" class="podium-marquee">
           <div class="marquee-track">
@@ -32,26 +32,48 @@
             <span>✦ ENVÍA UN REGALO PARA SUBIR AL PODIO Y OBTENER TU RETRATO A COLOR ✦</span>
           </div>
         </div>
-        <div id="podium-rack" class="podium-rack hidden" aria-label="Top 3 Gifters">
-          <!-- Populated dynamically: #2, #1, #3 -->
+        <div id="podium-carousel" class="podium-carousel hidden" aria-label="Top Gifters Podium">
+          <div id="podium-track" class="podium-track">
+            <!-- Populated dynamically with Standard Mode glowing circular gifter badges -->
+          </div>
         </div>
       </header>
 
       <!-- MIDDLE: Left Ranking Rail + Right Parchment Paper Canvas -->
       <div class="stage-body">
-        <!-- Left Rail: Live Ranking -->
+        <!-- Left Rail: Live Ranking + Timer + Likes & Comments Counters -->
         <aside id="ranking-panel" class="ranking-panel" aria-label="Live Ranking">
           <div class="ranking-header">
-            <span class="ranking-title">RANKING</span>
-            <span id="ranking-count" class="ranking-count">0</span>
+            <div class="ranking-title-row">
+              <span class="ranking-title">RANKING</span>
+              <span id="ranking-count" class="ranking-count">0</span>
+            </div>
+            <!-- Countdown Timer Pill (Standard Mode) -->
+            <div id="timer-pill" class="timer-pill" title="Tiempo restante de ronda">
+              <span id="timer-dot" class="timer-dot"></span>
+              <span id="timer-text" class="timer-text">10:00</span>
+            </div>
           </div>
+
           <div id="ranking-viewport" class="ranking-viewport">
             <ul id="ranking-list" class="ranking-list">
               <!-- Populated dynamically with unique #1, #2, #3... -->
             </ul>
             <div id="ranking-empty" class="ranking-empty">
-              Esperando participantes…
+              Sin puntos aún
             </div>
+          </div>
+
+          <!-- Live Likes & Comments Counter Footer -->
+          <div class="ranking-footer" aria-label="Contadores de likes y comentarios">
+            <span class="stat-pill stat-likes" title="Likes totales">
+              <span>❤️</span>
+              <span id="likes-count">0</span>
+            </span>
+            <span class="stat-pill stat-comments" title="Comentarios totales">
+              <span>💬</span>
+              <span id="comments-count">0</span>
+            </span>
           </div>
         </aside>
 
@@ -68,14 +90,16 @@
 
               <!-- Persistent Compact Queue Counters Badge -->
               <div id="queue-badge" class="queue-badge" title="Cola de dibujos">
-                <div class="queue-pill queue-gifts">
-                  <span class="queue-icon">🎁</span>
-                  <span id="queue-gifts-count">0</span>
+                <div class="queue-boxes">
+                  <div class="queue-box queue-gifts">
+                    <span class="queue-crown">👑</span>
+                    <span id="queue-gifts-count">0</span>
+                  </div>
+                  <div class="queue-box queue-viewers">
+                    <span id="queue-viewers-count">0</span>
+                  </div>
                 </div>
-                <div class="queue-pill queue-viewers">
-                  <span class="queue-icon">✏️</span>
-                  <span id="queue-viewers-count">0</span>
-                </div>
+                <div class="queue-label">EN ESPERA</div>
               </div>
 
               <!-- Drawing Surface -->

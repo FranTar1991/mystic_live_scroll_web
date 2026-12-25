@@ -7,10 +7,12 @@
 const EULER_WS_BASE = "wss://ws.eulerstream.com";
 
 export class EulerTikTokClient {
-  constructor({ onStatus, onMemberJoin, onGift }) {
+  constructor({ onStatus, onMemberJoin, onGift, onLike, onComment }) {
     this.onStatus = onStatus || (() => {});
     this.onMemberJoin = onMemberJoin || (() => {});
     this.onGift = onGift || (() => {});
+    this.onLike = onLike || (() => {});
+    this.onComment = onComment || (() => {});
 
     this.ws = null;
     this.username = "";
@@ -112,7 +114,7 @@ export class EulerTikTokClient {
 
     socket.onerror = () => {
       if (this.ws !== socket) return;
-      // Detailed reason will arrive in onclose
+      // Detailed reason arrives in onclose
     };
 
     socket.onclose = (event) => {
@@ -164,7 +166,6 @@ export class EulerTikTokClient {
     }
     if (!payload) return;
 
-    // EulerStream typically wraps events in { messages: [...] }, or sends a single event
     if (Array.isArray(payload.messages)) {
       for (const msg of payload.messages) {
         this._dispatchEvent(msg);
@@ -201,7 +202,37 @@ export class EulerTikTokClient {
       return;
     }
 
-    // 3. Stream Ended
+    // 3. Like (WebcastLikeMessage)
+    if (type === "WebcastLikeMessage" || type === "like") {
+      const user = extractUser(body);
+      const likeCount = Math.max(1, Number(body.likeCount ?? body.count ?? 1));
+      const totalLikeCount = Number(body.totalLikeCount ?? body.total ?? 0);
+      if (user.username || likeCount > 0) {
+        this.onLike({
+          username: user.username,
+          avatarUrl: user.avatarUrl,
+          likeCount,
+          totalLikeCount: Number.isFinite(totalLikeCount) && totalLikeCount > 0 ? totalLikeCount : 0
+        });
+      }
+      return;
+    }
+
+    // 4. Comment / Chat (WebcastChatMessage)
+    if (type === "WebcastChatMessage" || type === "chat" || type === "comment") {
+      const user = extractUser(body);
+      const comment = String(body.comment || body.content || body.text || "").trim();
+      if (user.username) {
+        this.onComment({
+          username: user.username,
+          avatarUrl: user.avatarUrl,
+          comment
+        });
+      }
+      return;
+    }
+
+    // 5. Stream Ended
     if (type === "WebcastControlMessage" && Number(body.action) === 3) {
       this.manualDisconnect = true;
       this.onStatus("disconnected", "El LIVE de TikTok finalizó.");
@@ -219,25 +250,31 @@ export class EulerTikTokClient {
     const giftName = String(
       giftDetails.giftName || giftDetails.name || msg.giftName || "Regalo"
     );
+    const giftIconUrl =
+      firstUrl(giftDetails.image?.urlList) ||
+      firstUrl(giftDetails.image?.urls) ||
+      firstUrl(giftDetails.icon?.urlList) ||
+      giftDetails.giftPictureUrl ||
+      msg.giftPictureUrl ||
+      "";
     const unitCoins = Number(
       giftDetails.diamondCount ?? msg.diamondCount ?? msg.coins ?? 1
     );
     const repeatCount = Math.max(1, Number(msg.repeatCount ?? msg.combo ?? 1));
     const repeatEnd = Boolean(msg.repeatEnd === 1 || msg.repeatEnd === true);
 
-    // Non-streakable gift (giftType !== 1) -> emit immediately
     if (giftType !== 1) {
       this.onGift({
         username: user.username,
         avatarUrl: user.avatarUrl,
         giftName,
+        giftIconUrl,
         repeatCount,
         coins: Math.max(1, unitCoins * repeatCount)
       });
       return;
     }
 
-    // Streakable gift -> coalesce until repeatEnd or 2.2s idle
     const comboKey = `${user.username.toLowerCase()}::${giftId}`;
     const prev = this.pendingCombos.get(comboKey);
     if (prev && prev.timer) {
@@ -248,6 +285,7 @@ export class EulerTikTokClient {
       username: user.username,
       avatarUrl: user.avatarUrl || (prev ? prev.avatarUrl : ""),
       giftName,
+      giftIconUrl: giftIconUrl || (prev ? prev.giftIconUrl : ""),
       repeatCount: Math.max(repeatCount, prev ? prev.repeatCount : 1),
       unitCoins: Math.max(1, unitCoins),
       timer: null
@@ -259,6 +297,7 @@ export class EulerTikTokClient {
         username: record.username,
         avatarUrl: record.avatarUrl,
         giftName: record.giftName,
+        giftIconUrl: record.giftIconUrl,
         repeatCount: record.repeatCount,
         coins: Math.max(1, record.unitCoins * record.repeatCount)
       });
@@ -271,6 +310,7 @@ export class EulerTikTokClient {
           username: latest.username,
           avatarUrl: latest.avatarUrl,
           giftName: latest.giftName,
+          giftIconUrl: latest.giftIconUrl,
           repeatCount: latest.repeatCount,
           coins: Math.max(1, latest.unitCoins * latest.repeatCount)
         });
@@ -290,7 +330,7 @@ export class EulerTikTokClient {
 function extractUser(body) {
   const u = body.user || body.sender || body;
   const username = String(
-    u.uniqueId || u.nickname || body.uniqueId || body.nickname || ""
+    u.uniqueId || u.unique_id || u.nickname || body.uniqueId || body.nickname || ""
   )
     .trim()
     .replace(/^@+/, "");
@@ -298,16 +338,24 @@ function extractUser(body) {
   const avatarUrl =
     firstUrl(u.profilePicture?.urlList) ||
     firstUrl(u.profilePicture?.urls) ||
+    firstUrl(u.profilePicture?.url) ||
     firstUrl(u.avatarThumb?.urlList) ||
+    firstUrl(u.avatarThumb?.url_list) ||
     firstUrl(u.avatarMedium?.urlList) ||
-    u.profilePictureUrl ||
-    body.profilePictureUrl ||
+    firstUrl(u.avatarMedium?.url_list) ||
+    firstUrl(u.avatarLarge?.urlList) ||
+    firstUrl(u.avatar_thumb?.url_list) ||
+    firstUrl(u.avatar_medium?.url_list) ||
+    firstUrl(body.profilePicture?.urlList) ||
+    (typeof u.profilePictureUrl === "string" && u.profilePictureUrl.startsWith("http") ? u.profilePictureUrl : "") ||
+    (typeof body.profilePictureUrl === "string" && body.profilePictureUrl.startsWith("http") ? body.profilePictureUrl : "") ||
     "";
 
   return { username, avatarUrl };
 }
 
 function firstUrl(list) {
+  if (typeof list === "string" && list.startsWith("http")) return list;
   if (!Array.isArray(list) || list.length === 0) return "";
   const valid = list.find((item) => typeof item === "string" && item.startsWith("http"));
   return valid || "";

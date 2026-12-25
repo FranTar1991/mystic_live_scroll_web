@@ -1,7 +1,9 @@
 /**
  * Pure Standard Mode Domain Logic
  * - Gift categories (Fans, Estrella, Super VIP, Leyenda)
- * - Strictly unique Ranking (#1, #2, #3...) & Top 3 Podium
+ * - Strictly unique Ranking (#1, #2, #3...) scored by Gifts + Likes + Comments
+ * - Standard Mode Top Gifters Podium Carousel (tier priority, streak count, TTL)
+ * - Live Likes & Comments counters + Round Countdown Timer
  * - Priority Queue (gifts first, capped viewer backlog)
  * - StandardViewerSheetPlanner (non-overlapping randomized multi-portrait B&W sheet)
  */
@@ -10,6 +12,7 @@ export const GIFT_TIERS = {
   viewer: {
     key: "viewer",
     label: "Espectador",
+    priority: 0,
     minCoins: 0,
     color: "#64748b",
     frameStroke: "#3b2f22",
@@ -19,6 +22,7 @@ export const GIFT_TIERS = {
   small: {
     key: "small",
     label: "Fans",
+    priority: 1,
     minCoins: 1,
     color: "#22d3ee",
     frameStroke: "#0891b2",
@@ -28,31 +32,38 @@ export const GIFT_TIERS = {
   medium: {
     key: "medium",
     label: "Estrella",
+    priority: 2,
     minCoins: 11,
-    color: "#f59e0b",
-    frameStroke: "#d97706",
+    color: "#ff1e56",
+    frameStroke: "#e11d48",
     isGift: true,
     revealMs: 6000
   },
   big: {
     key: "big",
     label: "Super VIP",
+    priority: 3,
     minCoins: 31,
-    color: "#a855f7",
-    frameStroke: "#7e22ce",
+    color: "#d946ef",
+    frameStroke: "#9333ea",
     isGift: true,
     revealMs: 6800
   },
   superBig: {
     key: "superBig",
     label: "Leyenda",
+    priority: 4,
     minCoins: 100,
-    color: "#fbbf24",
+    color: "#fde047",
     frameStroke: "#b45309",
     isGift: true,
     revealMs: 7800
   }
 };
+
+export const NORMAL_PODIUM_TTL_MS = 180000; // 3 minutes
+export const SUPER_BIG_PODIUM_TTL_MS = 300000; // 5 minutes
+export const DEFAULT_ROUND_SECONDS = 600; // 10:00 round timer
 
 export function classifyGiftCoins(coins) {
   const value = Math.max(0, Number(coins) || 0);
@@ -65,35 +76,57 @@ export function classifyGiftCoins(coins) {
 
 export class StandardScrollDomain {
   constructor() {
-    /** @type {Map<string, {key:string, username:string, avatarUrl:string, totalCoins:number, highestTier:string, joinedAt:number, lastUpdatedAt:number}>} */
+    /** @type {Map<string, object>} */
     this.participants = new Map();
+    /** @type {Array<object>} */
+    this.topGifters = [];
     /** @type {Array<object>} */
     this.giftQueue = [];
     /** @type {Array<object>} */
     this.viewerQueue = [];
     this.maxViewerQueue = 45;
+    this.maxPodiumCount = 25;
     this.recentJoinCooldown = new Map();
+
+    // Live engagement counters
+    this.totalLikes = 0;
+    this.totalComments = 0;
+
+    // Round countdown timer (10:00 default)
+    this.roundDurationSec = DEFAULT_ROUND_SECONDS;
+    this.remainingSeconds = DEFAULT_ROUND_SECONDS;
   }
 
   reset() {
     this.participants.clear();
+    this.topGifters = [];
     this.giftQueue = [];
     this.viewerQueue = [];
     this.recentJoinCooldown.clear();
+    this.totalLikes = 0;
+    this.totalComments = 0;
+    this.remainingSeconds = this.roundDurationSec;
   }
 
-  recordViewerJoin({ username, avatarUrl }) {
+  tickTimer(dtSec) {
+    this.remainingSeconds -= dtSec;
+    if (this.remainingSeconds <= 0) {
+      this.remainingSeconds = this.roundDurationSec;
+    }
+  }
+
+  getFormattedTimer() {
+    const clamped = Math.max(0, Math.ceil(this.remainingSeconds));
+    const mins = Math.floor(clamped / 60);
+    const secs = clamped % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  _upsertParticipant({ username, avatarUrl }) {
     const cleanName = sanitizeDisplayName(username);
     if (!cleanName) return null;
     const key = cleanName.toLowerCase();
     const now = Date.now();
-
-    // Prevent duplicate join spam within 25s
-    const lastJoin = this.recentJoinCooldown.get(key) || 0;
-    const isFreshJoin = now - lastJoin > 25000;
-    if (isFreshJoin) {
-      this.recentJoinCooldown.set(key, now);
-    }
 
     let entry = this.participants.get(key);
     if (!entry) {
@@ -102,6 +135,7 @@ export class StandardScrollDomain {
         username: cleanName,
         avatarUrl: avatarUrl || "",
         totalCoins: 0,
+        totalPoints: 0,
         highestTier: "viewer",
         joinedAt: now,
         lastUpdatedAt: now
@@ -111,18 +145,31 @@ export class StandardScrollDomain {
       if (avatarUrl) entry.avatarUrl = avatarUrl;
       entry.lastUpdatedAt = now;
     }
+    return entry;
+  }
+
+  recordViewerJoin({ username, avatarUrl }) {
+    const entry = this._upsertParticipant({ username, avatarUrl });
+    if (!entry) return null;
+
+    const now = Date.now();
+    const lastJoin = this.recentJoinCooldown.get(entry.key) || 0;
+    const isFreshJoin = now - lastJoin > 25000;
+    if (isFreshJoin) {
+      this.recentJoinCooldown.set(entry.key, now);
+    }
 
     let queued = false;
     if (isFreshJoin) {
-      const alreadyQueued = this.viewerQueue.some((item) => item.key === key);
+      const alreadyQueued = this.viewerQueue.some((item) => item.key === entry.key);
       if (!alreadyQueued) {
         if (this.viewerQueue.length >= this.maxViewerQueue) {
           this.viewerQueue.shift();
         }
         this.viewerQueue.push({
           id: `v_${now}_${Math.random().toString(36).slice(2, 7)}`,
-          key,
-          username: cleanName,
+          key: entry.key,
+          username: entry.username,
           avatarUrl: entry.avatarUrl,
           tier: GIFT_TIERS.viewer,
           coins: 0,
@@ -137,47 +184,69 @@ export class StandardScrollDomain {
     return { entry, isFreshJoin, queued };
   }
 
-  recordGift({ username, avatarUrl, coins, giftName, repeatCount }) {
-    const cleanName = sanitizeDisplayName(username);
-    if (!cleanName) return null;
-    const key = cleanName.toLowerCase();
-    const now = Date.now();
-    const safeCoins = Math.max(1, Math.round(Number(coins) || 1));
-    const tier = classifyGiftCoins(safeCoins);
-
-    let entry = this.participants.get(key);
-    if (!entry) {
-      entry = {
-        key,
-        username: cleanName,
-        avatarUrl: avatarUrl || "",
-        totalCoins: safeCoins,
-        highestTier: tier.key,
-        joinedAt: now,
-        lastUpdatedAt: now
-      };
-      this.participants.set(key, entry);
+  recordLike({ username, avatarUrl, likeCount, totalLikeCount }) {
+    const safeDelta = Math.max(1, Number(likeCount) || 1);
+    if (totalLikeCount && totalLikeCount > this.totalLikes) {
+      this.totalLikes = totalLikeCount;
     } else {
-      entry.totalCoins += safeCoins;
-      if (avatarUrl) entry.avatarUrl = avatarUrl;
-      if (tierPriority(tier.key) > tierPriority(entry.highestTier)) {
-        entry.highestTier = tier.key;
-      }
-      entry.lastUpdatedAt = now;
+      this.totalLikes += safeDelta;
     }
 
+    const entry = this._upsertParticipant({ username, avatarUrl });
+    if (entry) {
+      entry.totalPoints += Math.max(1, Math.round(safeDelta * 0.25));
+    }
+    return { entry, totalLikes: this.totalLikes };
+  }
+
+  recordComment({ username, avatarUrl }) {
+    this.totalComments += 1;
+    const entry = this._upsertParticipant({ username, avatarUrl });
+    if (entry) {
+      entry.totalPoints += 2;
+    }
+    return { entry, totalComments: this.totalComments };
+  }
+
+  recordGift({ username, avatarUrl, coins, giftName, giftIconUrl, repeatCount, isPaused = false }) {
+    const entry = this._upsertParticipant({ username, avatarUrl });
+    if (!entry) return null;
+
+    const now = Date.now();
+    const safeCoins = Math.max(1, Math.round(Number(coins) || 1));
+    const safeRepeat = Math.max(1, Number(repeatCount) || 1);
+    const tier = classifyGiftCoins(safeCoins);
+
+    entry.totalCoins += safeCoins;
+    entry.totalPoints += safeCoins * 10;
+    if (tierPriority(tier.key) > tierPriority(entry.highestTier)) {
+      entry.highestTier = tier.key;
+    }
+
+    // Update Standard Mode Top Gifters Podium Carousel
+    this._upsertTopGifter({
+      entry,
+      tier,
+      giftName: giftName || "Regalo",
+      giftIconUrl: giftIconUrl || "",
+      quantity: safeRepeat,
+      nowMs: now,
+      isPaused
+    });
+
     // Remove pending free-viewer drawing for this user since they get a color gift portrait
-    this.viewerQueue = this.viewerQueue.filter((item) => item.key !== key);
+    this.viewerQueue = this.viewerQueue.filter((item) => item.key !== entry.key);
 
     const job = {
       id: `g_${now}_${Math.random().toString(36).slice(2, 7)}`,
-      key,
-      username: cleanName,
+      key: entry.key,
+      username: entry.username,
       avatarUrl: entry.avatarUrl,
       tier,
       coins: safeCoins,
       giftName: giftName || "Regalo",
-      repeatCount: Math.max(1, Number(repeatCount) || 1),
+      giftIconUrl: giftIconUrl || "",
+      repeatCount: safeRepeat,
       createdAt: now
     };
 
@@ -190,6 +259,80 @@ export class StandardScrollDomain {
     }
 
     return { entry, job, tier };
+  }
+
+  _upsertTopGifter({ entry, tier, giftName, giftIconUrl, quantity, nowMs, isPaused }) {
+    const key = entry.key;
+    const existing = this.topGifters.find((g) => g.key === key);
+    this.topGifters = this.topGifters.filter((g) => g.key !== key);
+
+    while (this.topGifters.length >= this.maxPodiumCount) {
+      let evictIdx = -1;
+      for (let i = this.topGifters.length - 1; i >= 0; i--) {
+        if (this.topGifters[i].category !== "superBig") {
+          evictIdx = i;
+          break;
+        }
+      }
+      if (evictIdx >= 0) {
+        this.topGifters.splice(evictIdx, 1);
+      } else {
+        this.topGifters.pop();
+      }
+    }
+
+    const incomingPri = tier.priority;
+    const existingPri = existing ? tierPriority(existing.category) : 0;
+    const bestCategory = existingPri > incomingPri ? existing.category : tier.key;
+    const resolvedGiftName = existingPri > incomingPri ? existing.giftName : giftName;
+    const resolvedGiftIcon = existingPri > incomingPri ? existing.giftIconUrl : (giftIconUrl || existing?.giftIconUrl || "");
+    const ttlMs = bestCategory === "superBig" ? SUPER_BIG_PODIUM_TTL_MS : NORMAL_PODIUM_TTL_MS;
+
+    this.topGifters.push({
+      key,
+      username: entry.username,
+      avatarUrl: entry.avatarUrl || existing?.avatarUrl || "",
+      category: bestCategory,
+      giftName: resolvedGiftName,
+      giftIconUrl: resolvedGiftIcon,
+      giftStreakCount: (existing?.giftStreakCount || 0) + Math.max(1, quantity),
+      updatedAtMs: nowMs,
+      remainingMs: ttlMs,
+      expiresAtMs: isPaused ? null : nowMs + ttlMs
+    });
+
+    this.topGifters.sort((a, b) => {
+      const aPri = tierPriority(a.category);
+      const bPri = tierPriority(b.category);
+      if (aPri !== bPri) return bPri - aPri;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+  }
+
+  pauseTopGifterTimers(nowMs) {
+    for (const g of this.topGifters) {
+      if (g.expiresAtMs !== null) {
+        g.remainingMs = Math.max(250, g.expiresAtMs - nowMs);
+        g.expiresAtMs = null;
+      }
+    }
+  }
+
+  resumeTopGifterTimers(nowMs) {
+    for (const g of this.topGifters) {
+      if (g.expiresAtMs === null) {
+        const fallback = g.category === "superBig" ? SUPER_BIG_PODIUM_TTL_MS : NORMAL_PODIUM_TTL_MS;
+        const ms = Math.max(250, g.remainingMs > 0 ? g.remainingMs : fallback);
+        g.expiresAtMs = nowMs + ms;
+      }
+    }
+  }
+
+  pruneExpiredTopGifters(nowMs) {
+    const before = this.topGifters.length;
+    if (before === 0) return false;
+    this.topGifters = this.topGifters.filter((g) => g.expiresAtMs === null || nowMs < g.expiresAtMs);
+    return this.topGifters.length !== before;
   }
 
   popNextJob() {
@@ -215,6 +358,7 @@ export class StandardScrollDomain {
   getRankedParticipants() {
     const list = Array.from(this.participants.values());
     list.sort((a, b) => {
+      if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
       if (b.totalCoins !== a.totalCoins) return b.totalCoins - a.totalCoins;
       return a.joinedAt - b.joinedAt;
     });
@@ -223,22 +367,10 @@ export class StandardScrollDomain {
       rank: idx + 1
     }));
   }
-
-  getTop3Podium() {
-    return this.getRankedParticipants()
-      .filter((p) => p.totalCoins > 0)
-      .slice(0, 3);
-  }
 }
 
 function tierPriority(tierKey) {
-  switch (tierKey) {
-    case "superBig": return 4;
-    case "big": return 3;
-    case "medium": return 2;
-    case "small": return 1;
-    default: return 0;
-  }
+  return GIFT_TIERS[tierKey]?.priority ?? 0;
 }
 
 function sanitizeDisplayName(raw) {
@@ -254,7 +386,7 @@ function sanitizeDisplayName(raw) {
 export const StandardViewerSheetPlanner = {
   marginLeft: 0.045,
   marginRight: 0.045,
-  marginTop: 0.095,
+  marginTop: 0.11,
   marginBottom: 0.045,
   primaryMinWidth: 0.28,
   primaryMaxWidth: 0.43,
@@ -272,15 +404,12 @@ export const StandardViewerSheetPlanner = {
     const fMinW = this.fallbackMinWidth * widthScale;
     const fMaxW = this.fallbackMaxWidth * widthScale;
 
-    // Phase 1: Organic randomized search
     const hit1 = this._randomSearch(existing, aspect, pMinW, pMaxW, 80, randomUnit);
     if (hit1) return hit1;
 
-    // Phase 2: Slightly smaller fallback
     const hit2 = this._randomSearch(existing, aspect, fMinW, fMaxW, 50, randomUnit);
     if (hit2) return hit2;
 
-    // Phase 3: Deterministic grid scan before declaring sheet full
     const gridWidth = fMinW;
     const portraitH = gridWidth / aspect;
     const sigH = Math.max(this.minSignatureBandHeight, (gridWidth * this.signatureBandRatioOfWidth) / aspect);
