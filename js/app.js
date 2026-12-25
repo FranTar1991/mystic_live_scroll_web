@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=35";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES, formatPoints } from "./domain.js?v=35";
-import { EulerTikTokClient } from "./eulerClient.js?v=35";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=35";
-import { AudioController } from "./audio.js?v=35";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=35";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=35";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=35";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=36";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES, formatPoints } from "./domain.js?v=36";
+import { EulerTikTokClient } from "./eulerClient.js?v=36";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=36";
+import { AudioController } from "./audio.js?v=36";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=36";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=36";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=36";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -1711,6 +1711,7 @@ class MysticStandardWebApp {
                   this._updateTimerUI();
                 });
               } else {
+                this.insectGame.pickRandomWorld(true);
                 this.domain.checkReleaseRecapHold(false);
               }
             }

@@ -8,12 +8,18 @@
  * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
  */
 
-import { formatPoints } from "./domain.js?v=35";
+import { formatPoints } from "./domain.js?v=36";
 
 const WORLD_W = 1200;
 const WORLD_H = 1800;
 const MAX_LIVE_INSECTS = 100;
 const SPECIES_LIST = ["cockroach", "ant", "beetle", "spider", "earwig"];
+const WORLD_BACKGROUNDS = [
+  "./assets/insect-bg.jpg",
+  "./assets/insect-bg-grass.jpg",
+  "./assets/insect-bg-bed.jpg",
+  "./assets/insect-bg-kitchen.jpg"
+];
 
 const TIER_SKINS = {
   viewer: {
@@ -124,18 +130,32 @@ export class InsectSurvivalGame {
     this.focusedUserKey = null;
     this.focusUntilMs = 0;
 
-    // Pre-baked organic floor tile (fallback) + user's realistic garbage-alley image
+    // Pre-baked organic floor tile (fallback) + 4 randomized realistic insect worlds
     this.floorPatternCanvas = this._createOrganicFloorTile();
-    this.bgImage = new Image();
-    this.bgImageLoaded = false;
-    this.bgImage.onload = () => {
-      if (this.bgImage.naturalWidth > 0) {
-        this.bgImageLoaded = true;
-      }
-    };
-    this.bgImage.src = "./assets/insect-bg.jpg";
+    this.currentWorldIndex = Math.floor(Math.random() * WORLD_BACKGROUNDS.length);
+    this.worldImages = WORLD_BACKGROUNDS.map((src) => {
+      const img = new Image();
+      const entry = { img, loaded: false };
+      img.onload = () => {
+        if (img.naturalWidth > 0) entry.loaded = true;
+      };
+      img.src = src;
+      return entry;
+    });
 
     this._bindPointerEvents();
+  }
+
+  /**
+   * Picks a random world background from the 4 environments (avoiding immediate repeat).
+   */
+  pickRandomWorld(avoidCurrent = true) {
+    if (WORLD_BACKGROUNDS.length <= 1) return;
+    let nextIdx = Math.floor(Math.random() * WORLD_BACKGROUNDS.length);
+    if (avoidCurrent && nextIdx === this.currentWorldIndex) {
+      nextIdx = (nextIdx + 1 + Math.floor(Math.random() * (WORLD_BACKGROUNDS.length - 1))) % WORLD_BACKGROUNDS.length;
+    }
+    this.currentWorldIndex = nextIdx;
   }
 
   /* =========================================================
@@ -143,6 +163,7 @@ export class InsectSurvivalGame {
      ========================================================= */
   activate() {
     this.active = true;
+    this.pickRandomWorld(true);
     this.resize();
     this.syncAllFromDomain();
     this._render();
@@ -623,6 +644,7 @@ export class InsectSurvivalGame {
         const doneCb = this.onExhibitionFinished;
         this.exhibitionEntries = null;
         this.onExhibitionFinished = null;
+        this.pickRandomWorld(true);
         this.syncAllFromDomain();
         if (doneCb) doneCb();
       }
@@ -816,9 +838,24 @@ export class InsectSurvivalGame {
     ctx.scale(this.zoom, this.zoom);
     ctx.translate(-this.camX, -this.camY);
 
-    if (this.bgImageLoaded) {
-      // Draw the uploaded garbage-alley photo cleanly covering the 1200x1800 world
-      ctx.drawImage(this.bgImage, 0, 0, WORLD_W, WORLD_H);
+    const activeWorld = this.worldImages[this.currentWorldIndex];
+    if (activeWorld && activeWorld.loaded) {
+      // Draw the active world photo with aspect-ratio-safe cover crop across the 1200x1800 world
+      const img = activeWorld.img;
+      const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+      const worldRatio = WORLD_W / WORLD_H;
+      let sx = 0;
+      let sy = 0;
+      let sw = img.naturalWidth;
+      let sh = img.naturalHeight;
+      if (imgRatio > worldRatio) {
+        sw = img.naturalHeight * worldRatio;
+        sx = (img.naturalWidth - sw) * 0.5;
+      } else {
+        sh = img.naturalWidth / worldRatio;
+        sy = (img.naturalHeight - sh) * 0.5;
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, WORLD_W, WORLD_H);
       // Slight subtle darkening pass so bright neon/obsidian insects pop with sharp contrast!
       ctx.fillStyle = "rgba(8, 10, 16, 0.24)";
       ctx.fillRect(0, 0, WORLD_W, WORLD_H);
