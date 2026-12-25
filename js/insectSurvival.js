@@ -117,7 +117,11 @@ export class InsectSurvivalGame {
     this.pointerMovedDist = 0;
     this.pointerHandledHit = false;
 
-    // Load user's realistic garbage-alley background image (with instant fallback tile while loading)
+    // Focus highlight ring when tapping a user's name in the Ranking
+    this.focusedUserKey = null;
+    this.focusUntilMs = 0;
+
+    // Pre-baked organic floor tile (fallback) + user's realistic garbage-alley image
     this.floorPatternCanvas = this._createOrganicFloorTile();
     this.bgImage = new Image();
     this.bgImageLoaded = false;
@@ -268,8 +272,32 @@ export class InsectSurvivalGame {
       legPhase: Math.random() * Math.PI * 2,
       hitFlash: 0,
       knockVx: 0,
-      knockVy: 0
+      knockVy: 0,
+      spawnedAtMs: performance.now(),
+      eatCooldownUntilMs: 0
     });
+  }
+
+  /**
+   * Centers the camera directly on a user's insect and highlights it with a locator ring for 2.2s.
+   */
+  focusOnUser(userKey) {
+    const key = String(userKey || "").trim().toLowerCase();
+    const insect = this.insects.get(key);
+    if (!insect) return false;
+
+    const viewW = this.width / this.zoom;
+    const viewH = this.height / this.zoom;
+    this.camX = insect.x - viewW * 0.5;
+    this.camY = insect.y - viewH * 0.5;
+    this._clampCamera();
+
+    const now = performance.now();
+    this.lastUserPanMs = now;
+    this.focusedUserKey = key;
+    this.focusUntilMs = now + 2200;
+    this._render();
+    return true;
   }
 
   /**
@@ -639,6 +667,24 @@ export class InsectSurvivalGame {
       insect.legPhase += (moveSpeed * 0.16 + 2.0) * dt;
     }
 
+    // Predation pass: Big insects eat smaller unprotected insects (only after 20s spawn protection!)
+    this._processPredation(now);
+
+    // Keep camera locked smoothly onto a tapped user's insect while focus highlight is active
+    if (this.focusedUserKey && now < this.focusUntilMs) {
+      const targetIns = this.insects.get(this.focusedUserKey);
+      if (targetIns) {
+        const viewW = this.width / this.zoom;
+        const viewH = this.height / this.zoom;
+        this.camX += (targetIns.x - viewW * 0.5 - this.camX) * Math.min(1, dt * 8);
+        this.camY += (targetIns.y - viewH * 0.5 - this.camY) * Math.min(1, dt * 8);
+        this._clampCamera();
+        this.lastUserPanMs = now;
+      }
+    } else if (this.focusedUserKey) {
+      this.focusedUserKey = null;
+    }
+
     // Subtle realistic scurrying rustle when living insects are moving inside the visible viewport
     if (this.audio && now >= this.nextScurrySoundAtMs) {
       let visibleMoving = 0;
@@ -779,15 +825,18 @@ export class InsectSurvivalGame {
     }
 
     // 2b. Living insects + clearly visible owner profile picture & live points
+    const nowMs = performance.now();
     for (const insect of this.insects.values()) {
-      if (!this._inView(insect.x, insect.y, 70)) continue;
+      if (!this._inView(insect.x, insect.y, 75)) continue;
       const entry = this.domain.participants.get(insect.userKey);
       if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
 
       const tierKey = entry.highestTier || "viewer";
       const skin = TIER_SKINS[tierKey] || TIER_SKINS.viewer;
       const avatarImg = this.avatarCache.get(insect.userKey) || null;
-      this._drawInsect(ctx, insect, entry, skin, avatarImg);
+      const isProtected = nowMs - (insect.spawnedAtMs || 0) < 20000;
+      const isFocused = this.focusedUserKey === insect.userKey && nowMs < this.focusUntilMs;
+      this._drawInsect(ctx, insect, entry, skin, avatarImg, isProtected, isFocused, nowMs);
     }
 
     // 2c. Short flying debris & ichor droplets
@@ -855,10 +904,106 @@ export class InsectSurvivalGame {
     }
   }
 
-  _drawInsect(ctx, insect, entry, skin, avatarImg) {
-    const s = insect.baseSize;
+  _processPredation(now) {
+    const list = Array.from(this.insects.values());
+    if (list.length < 2) return;
+
+    let rankingChanged = false;
+    for (let i = 0; i < list.length; i++) {
+      const pred = list[i];
+      if (!this.insects.has(pred.userKey)) continue;
+      const predEntry = this.domain.participants.get(pred.userKey);
+      if (!predEntry || predEntry.eliminated || predEntry.totalPoints < 20) continue;
+      if (now < (pred.eatCooldownUntilMs || 0)) continue;
+
+      const predSize = computeEffectiveSize(pred.baseSize, predEntry.totalPoints);
+
+      for (let j = 0; j < list.length; j++) {
+        if (i === j) continue;
+        const prey = list[j];
+        if (!this.insects.has(prey.userKey)) continue;
+
+        // 20-second spawn protection aura: small insects CANNOT be eaten during their first 20s!
+        if (now - (prey.spawnedAtMs || 0) < 20000) continue;
+
+        const preyEntry = this.domain.participants.get(prey.userKey);
+        if (!preyEntry || preyEntry.eliminated || preyEntry.totalPoints <= 0) continue;
+
+        // Predator must be meaningfully stronger than prey
+        const isBigger = predEntry.totalPoints >= preyEntry.totalPoints * 1.8 &&
+          predEntry.totalPoints >= preyEntry.totalPoints + 15;
+        if (!isBigger) continue;
+
+        const preySize = computeEffectiveSize(prey.baseSize, preyEntry.totalPoints);
+        const dx = prey.x - pred.x;
+        const dy = prey.y - pred.y;
+        const dSq = dx * dx + dy * dy;
+        const eatDist = (predSize + preySize) * 0.72;
+
+        if (dSq <= eatDist * eatDist) {
+          const res = this.domain.consumeInsect(pred.userKey, prey.userKey);
+          if (res) {
+            this.insects.delete(prey.userKey);
+            pred.eatCooldownUntilMs = now + 900;
+            const preySkin = TIER_SKINS[preyEntry.highestTier || "viewer"] || TIER_SKINS.viewer;
+            this._spawnDeathSplatter(prey, preySkin);
+            if (this._inView(prey.x, prey.y, 40)) {
+              this.audio?.playInsectSquash();
+            }
+            this.damagePops.push({
+              x: pred.x,
+              y: pred.y - predSize - 12,
+              text: `+${res.gained} 🍽️`,
+              color: "#a3e635",
+              life: 0.85
+            });
+            rankingChanged = true;
+            break;
+          }
+        } else if (dSq < 115 * 115 && pred.pauseTimer <= 0) {
+          // Subtle opportunistic chase toward nearby unprotected smaller prey
+          pred.targetAngle = Math.atan2(dy, dx);
+        }
+      }
+    }
+
+    if (rankingChanged) {
+      this.onPointsChanged();
+    }
+  }
+
+  _drawInsect(ctx, insect, entry, skin, avatarImg, isProtected = false, isFocused = false, nowMs = 0) {
+    const s = computeEffectiveSize(insect.baseSize, entry.totalPoints);
     ctx.save();
     ctx.translate(insect.x, insect.y);
+
+    // Subtle, noticeable 20-second spawn protection aura (thin pulsing cyan ring — not too big!)
+    if (isProtected) {
+      const pulse = 0.55 + 0.30 * Math.sin(nowMs * 0.008);
+      const auraR = s * 1.22;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(103, 232, 249, ${(0.08 * pulse).toFixed(3)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(103, 232, 249, ${(0.62 * pulse).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Target locator ring when the user tapped this person's name in the Ranking
+    if (isFocused) {
+      const ringPulse = 1.0 + 0.14 * Math.sin(nowMs * 0.015);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 1.65 * ringPulse, 0, Math.PI * 2);
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // High-contrast ground shadow + subtle luminous rim halo so insects pop cleanly off the garbage floor
     ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
@@ -1482,6 +1627,13 @@ function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
   }
 
   ctx.restore();
+}
+
+function computeEffectiveSize(baseSize, points) {
+  const pts = Math.max(1, Number(points) || 1);
+  // Subtle growth with points so big insects visibly outweigh small ones (1.0x -> 1.42x)
+  const mul = Math.min(1.42, 1.0 + Math.sqrt(pts) * 0.028);
+  return baseSize * mul;
 }
 
 function computeSpeedFromPoints(points) {

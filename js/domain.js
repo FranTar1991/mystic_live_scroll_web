@@ -666,6 +666,33 @@ export class StandardScrollDomain {
   }
 
   /**
+   * Insect Survival Predation: Big insect eats an unprotected smaller insect.
+   * Transfers the prey's points to the predator and marks the prey eliminated (can respawn after 50 taps).
+   */
+  consumeInsect(predatorKey, preyKey) {
+    const pKey = String(predatorKey || "").trim().toLowerCase();
+    const vKey = String(preyKey || "").trim().toLowerCase();
+    if (!pKey || !vKey || pKey === vKey) return null;
+
+    const predator = this.participants.get(pKey);
+    const prey = this.participants.get(vKey);
+    if (!predator || !prey || predator.eliminated || prey.eliminated || predator.totalPoints <= 0 || prey.totalPoints <= 0) {
+      return null;
+    }
+
+    const gained = Math.max(1, prey.totalPoints);
+    predator.totalPoints += gained;
+    predator.lastUpdatedAt = Date.now();
+
+    prey.totalPoints = 0;
+    prey.eliminated = true;
+    prey.respawnTapsAccum = 0;
+    prey.lastUpdatedAt = Date.now();
+
+    return { predator, prey, gained };
+  }
+
+  /**
    * Returns strictly unique ranked list: #1, #2, #3... (only active participants with points > 0, matching desktop)
    */
   getRankedParticipants() {

@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=32";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=32";
-import { EulerTikTokClient } from "./eulerClient.js?v=32";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=32";
-import { AudioController } from "./audio.js?v=32";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=32";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=32";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=32";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=33";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=33";
+import { EulerTikTokClient } from "./eulerClient.js?v=33";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=33";
+import { AudioController } from "./audio.js?v=33";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=33";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=33";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=33";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -518,6 +518,19 @@ class MysticStandardWebApp {
       this.rankingEdgeHoldUntil = 0;
       this.rankingScrollPos = this.rankingViewportEl.scrollTop;
     };
+
+    // Tapping a person's name in the Ranking centers the Insect Survival camera on their insect!
+    const handleRankingTap = (e) => {
+      if (this.gameMode !== "insects") return;
+      const item = e.target.closest?.(".ranking-item[data-user-key]");
+      if (!item) return;
+      const key = item.getAttribute("data-user-key");
+      if (key) {
+        this.insectGame.focusOnUser(key);
+      }
+    };
+    this.rankingTop3ListEl.addEventListener("click", handleRankingTap);
+    this.rankingListEl.addEventListener("click", handleRankingTap);
     this.rankingViewportEl.addEventListener("touchstart", pauseScrollFromUser, { passive: true });
     this.rankingViewportEl.addEventListener("touchmove", pauseScrollFromUser, { passive: true });
     this.rankingViewportEl.addEventListener("pointerdown", pauseScrollFromUser, { passive: true });
@@ -1685,7 +1698,7 @@ function renderRankingRowHtml(p) {
     ? `<img class="rank-avatar" src="${escapeAttr(p.avatarUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" />`
     : `<span class="rank-avatar-initial">${escapeHtml(p.username.slice(0, 1).toUpperCase())}</span>`;
   return `
-    <li class="ranking-item tier-${p.highestTier} ${topCls}">
+    <li class="ranking-item tier-${p.highestTier} ${topCls}" data-user-key="${escapeAttr(p.key)}">
       <span class="rank-num">${rankLabel}</span>
       ${avatarHtml}
       <div class="rank-info">
