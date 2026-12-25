@@ -73,7 +73,10 @@ export class InsectSurvivalGame {
     this.height = 500;
     this.nextScurrySoundAtMs = 0;
 
-    // Camera viewport inside the larger 1200x1800 virtual world
+    // Camera viewport & zoom inside the larger 1200x1800 virtual world
+    this.zoom = 1.0;
+    this.minZoom = 0.55;
+    this.maxZoom = 1.85;
     this.camX = (WORLD_W - 280) * 0.5;
     this.camY = (WORLD_H - 500) * 0.5;
     this.lastUserPanMs = 0;
@@ -97,7 +100,10 @@ export class InsectSurvivalGame {
     this.exhibitionEndsAtMs = 0;
     this.onExhibitionFinished = null;
 
-    // Touch / pointer gesture tracking (distinguishes tap vs camera pan)
+    // Multi-touch pointer tracking (1-finger tap/pan + 2-finger pinch zoom)
+    this.activePointers = new Map();
+    this.pinchStartDist = 0;
+    this.pinchStartZoom = 1.0;
     this.activePointerId = null;
     this.pointerDownX = 0;
     this.pointerDownY = 0;
@@ -125,7 +131,28 @@ export class InsectSurvivalGame {
   deactivate() {
     this.active = false;
     this.activePointerId = null;
+    this.activePointers.clear();
     this.exhibitionEntries = null;
+  }
+
+  /**
+   * Adjusts zoom level smoothly around the viewport center (or a custom screen anchor point).
+   */
+  setZoom(nextZoom, anchorSx = this.width * 0.5, anchorSy = this.height * 0.5) {
+    const clamped = Math.max(this.minZoom, Math.min(this.maxZoom, nextZoom));
+    if (Math.abs(clamped - this.zoom) < 0.001) return;
+
+    const worldAnchorX = this.camX + anchorSx / this.zoom;
+    const worldAnchorY = this.camY + anchorSy / this.zoom;
+    this.zoom = clamped;
+    this.camX = worldAnchorX - anchorSx / this.zoom;
+    this.camY = worldAnchorY - anchorSy / this.zoom;
+    this._clampCamera();
+    this.lastUserPanMs = performance.now();
+  }
+
+  zoomBy(factor) {
+    this.setZoom(this.zoom * factor);
   }
 
   resize() {
@@ -254,14 +281,27 @@ export class InsectSurvivalGame {
   }
 
   /* =========================================================
-     POINTER / TOUCH INPUT (1-TAP SQUASH + 1-FINGER PAN)
+     POINTER / TOUCH INPUT (1-TAP SQUASH + 1-FINGER PAN + PINCH ZOOM)
      ========================================================= */
   _bindPointerEvents() {
     this.canvas.addEventListener("pointerdown", (e) => {
       if (!this.active || this.exhibitionEntries) return;
-      if (this.activePointerId !== null) return;
 
       const pt = this._eventToLocal(e);
+      this.activePointers.set(e.pointerId, pt);
+
+      // 2-finger pinch zoom start
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pinchStartZoom = this.zoom;
+        this.activePointerId = null;
+        this.pointerHandledHit = true;
+        return;
+      }
+
+      if (this.activePointers.size > 2 || this.activePointerId !== null) return;
+
       this.activePointerId = e.pointerId;
       this.pointerDownX = pt.x;
       this.pointerDownY = pt.y;
@@ -278,8 +318,23 @@ export class InsectSurvivalGame {
     });
 
     this.canvas.addEventListener("pointermove", (e) => {
-      if (!this.active || this.activePointerId !== e.pointerId) return;
+      if (!this.active || !this.activePointers.has(e.pointerId)) return;
       const pt = this._eventToLocal(e);
+      this.activePointers.set(e.pointerId, pt);
+
+      // Handle 2-finger pinch zoom
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (this.pinchStartDist > 12) {
+          const midX = (pts[0].x + pts[1].x) * 0.5;
+          const midY = (pts[0].y + pts[1].y) * 0.5;
+          this.setZoom(this.pinchStartZoom * (dist / this.pinchStartDist), midX, midY);
+        }
+        return;
+      }
+
+      if (this.activePointerId !== e.pointerId) return;
       const dx = pt.x - this.pointerLastX;
       const dy = pt.y - this.pointerLastY;
       this.pointerMovedDist += Math.hypot(dx, dy);
@@ -288,20 +343,31 @@ export class InsectSurvivalGame {
 
       // Pan the virtual camera when dragging across the floor
       if (!this.pointerHandledHit && this.pointerMovedDist > 6) {
-        this.camX -= dx;
-        this.camY -= dy;
+        this.camX -= dx / this.zoom;
+        this.camY -= dy / this.zoom;
         this._clampCamera();
         this.lastUserPanMs = performance.now();
       }
     });
 
     const releasePointer = (e) => {
-      if (this.activePointerId !== e.pointerId) return;
-      this.activePointerId = null;
-      this.pointerHandledHit = false;
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointerId === e.pointerId) {
+        this.activePointerId = null;
+        this.pointerHandledHit = false;
+      }
     };
     this.canvas.addEventListener("pointerup", releasePointer);
     this.canvas.addEventListener("pointercancel", releasePointer);
+
+    // Desktop mouse wheel zoom support
+    this.canvas.addEventListener("wheel", (e) => {
+      if (!this.active || this.exhibitionEntries) return;
+      e.preventDefault();
+      const pt = this._eventToLocal(e);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      this.setZoom(this.zoom * factor, pt.x, pt.y);
+    }, { passive: false });
   }
 
   _eventToLocal(e) {
@@ -316,8 +382,8 @@ export class InsectSurvivalGame {
    * Registers at most ONE hit per tap against the single closest living insect under the finger.
    */
   _tryHitInsectAtScreen(sx, sy) {
-    const wx = sx + this.camX;
-    const wy = sy + this.camY;
+    const wx = this.camX + sx / this.zoom;
+    const wy = this.camY + sy / this.zoom;
 
     let bestInsect = null;
     let bestDistSq = Infinity;
@@ -326,7 +392,7 @@ export class InsectSurvivalGame {
       const entry = this.domain.participants.get(insect.userKey);
       if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
 
-      const hitR = insect.baseSize * 1.2 + 18;
+      const hitR = insect.baseSize * 1.2 + 18 / this.zoom;
       const dx = wx - insect.x;
       const dy = wy - insect.y;
       const dSq = dx * dx + dy * dy;
@@ -587,8 +653,10 @@ export class InsectSurvivalGame {
         sumY += ins.y;
         count += 1;
       }
-      const targetCamX = sumX / count - this.width * 0.5;
-      const targetCamY = sumY / count - this.height * 0.5;
+      const viewW = this.width / this.zoom;
+      const viewH = this.height / this.zoom;
+      const targetCamX = sumX / count - viewW * 0.5;
+      const targetCamY = sumY / count - viewH * 0.5;
       this.camX += (targetCamX - this.camX) * Math.min(1, dt * 0.45);
       this.camY += (targetCamY - this.camY) * Math.min(1, dt * 0.45);
       this._clampCamera();
@@ -620,8 +688,10 @@ export class InsectSurvivalGame {
   }
 
   _clampCamera() {
-    const maxX = Math.max(0, WORLD_W - this.width);
-    const maxY = Math.max(0, WORLD_H - this.height);
+    const viewW = this.width / this.zoom;
+    const viewH = this.height / this.zoom;
+    const maxX = Math.max(0, WORLD_W - viewW);
+    const maxY = Math.max(0, WORLD_H - viewH);
     this.camX = Math.max(0, Math.min(maxX, this.camX));
     this.camY = Math.max(0, Math.min(maxY, this.camY));
   }
@@ -640,21 +710,25 @@ export class InsectSurvivalGame {
       return;
     }
 
-    // 1. Tile organic weathered floor background scrolled by camera offset
+    // 1. Tile organic weathered floor background & render world-space entities with zoom
+    ctx.save();
+    ctx.scale(this.zoom, this.zoom);
+    ctx.translate(-this.camX, -this.camY);
+
     const tile = this.floorPatternCanvas;
     const tw = tile.width;
     const th = tile.height;
-    const startX = -((this.camX % tw) + tw) % tw;
-    const startY = -((this.camY % th) + th) % th;
-    for (let y = startY; y < h; y += th) {
-      for (let x = startX; x < w; x += tw) {
+    const viewW = w / this.zoom;
+    const viewH = h / this.zoom;
+    const startTileX = Math.floor(this.camX / tw) * tw;
+    const startTileY = Math.floor(this.camY / th) * th;
+    const endTileX = this.camX + viewW + tw;
+    const endTileY = this.camY + viewH + th;
+    for (let y = startTileY; y < endTileY; y += th) {
+      for (let x = startTileX; x < endTileX; x += tw) {
         ctx.drawImage(tile, x, y);
       }
     }
-
-    // 2. Render world-space entities
-    ctx.save();
-    ctx.translate(-this.camX, -this.camY);
 
     // World boundary walls (subtle dark trim)
     ctx.strokeStyle = "rgba(255, 210, 140, 0.14)";
@@ -846,11 +920,11 @@ export class InsectSurvivalGame {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Viewport rectangle
+    // Viewport rectangle (scaled by current zoom)
     const vx = mx + (this.camX / WORLD_W) * mapW;
     const vy = my + (this.camY / WORLD_H) * mapH;
-    const vw = (this.width / WORLD_W) * mapW;
-    const vh = (this.height / WORLD_H) * mapH;
+    const vw = Math.min(mapW, ((this.width / this.zoom) / WORLD_W) * mapW);
+    const vh = Math.min(mapH, ((this.height / this.zoom) / WORLD_H) * mapH);
     ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
     ctx.lineWidth = 1;
     ctx.strokeRect(vx, vy, vw, vh);
@@ -1107,11 +1181,13 @@ export class InsectSurvivalGame {
   }
 
   _inView(wx, wy, margin) {
+    const viewW = this.width / this.zoom;
+    const viewH = this.height / this.zoom;
     return (
       wx >= this.camX - margin &&
-      wx <= this.camX + this.width + margin &&
+      wx <= this.camX + viewW + margin &&
       wy >= this.camY - margin &&
-      wy <= this.camY + this.height + margin
+      wy <= this.camY + viewH + margin
     );
   }
 

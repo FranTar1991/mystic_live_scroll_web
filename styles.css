@@ -402,6 +402,14 @@ body {
   gap: 8px;
 }
 
+.stage.ranking-hidden .stage-body {
+  grid-template-columns: 1fr;
+}
+
+.stage.ranking-hidden .ranking-panel {
+  display: none;
+}
+
 /* Left Ranking Panel */
 .ranking-panel {
   display: flex;
@@ -805,6 +813,40 @@ body {
   display: block;
   touch-action: none;
   cursor: crosshair;
+}
+
+.insect-zoom-controls {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.insect-zoom-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(7, 9, 20, 0.78);
+  color: #f8fafc;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.insect-zoom-btn:active {
+  transform: scale(0.92);
+  background: rgba(34, 211, 238, 0.35);
+}
+
+.stage.spotlight-full .insect-zoom-controls {
+  display: none;
 }
 
 /* Standard Mode Queue Counters Badge (Upper-Left of Paper) */

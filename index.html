@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=28" />
+  <link rel="stylesheet" href="./styles.css?v=29" />
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -125,6 +125,10 @@
           <!-- Insect Survival Mode Arena (coexists independently with Drawing Mode) -->
           <div id="insect-arena" class="insect-arena hidden" aria-label="Insect Survival">
             <canvas id="insect-canvas" class="insect-canvas"></canvas>
+            <div class="insect-zoom-controls" aria-label="Zoom">
+              <button id="btn-insect-zoom-in" class="insect-zoom-btn" type="button" aria-label="Acercar">+</button>
+              <button id="btn-insect-zoom-out" class="insect-zoom-btn" type="button" aria-label="Alejar">−</button>
+            </div>
           </div>
         </section>
       </div>
@@ -264,6 +268,24 @@
         </button>
 
         <button
+          id="btn-toggle-ranking"
+          class="ctrl-btn ctrl-config ctrl-subtle is-active"
+          type="button"
+          aria-pressed="true"
+          aria-label="Mostrar u ocultar ranking"
+          title="Mostrar / Ocultar Ranking"
+        >
+          <svg class="ctrl-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="8" y1="6" x2="21" y2="6" />
+            <line x1="8" y1="12" x2="21" y2="12" />
+            <line x1="8" y1="18" x2="21" y2="18" />
+            <line x1="3" y1="6" x2="3.01" y2="6" />
+            <line x1="3" y1="12" x2="3.01" y2="12" />
+            <line x1="3" y1="18" x2="3.01" y2="18" />
+          </svg>
+        </button>
+
+        <button
           id="btn-fake-portraits"
           class="ctrl-btn ctrl-config ctrl-subtle"
           type="button"
@@ -289,6 +311,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js?v=28"></script>
+  <script type="module" src="./js/app.js?v=29"></script>
 </body>
 </html>

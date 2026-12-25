@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=28";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=28";
-import { EulerTikTokClient } from "./eulerClient.js?v=28";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=28";
-import { AudioController } from "./audio.js?v=28";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=28";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=28";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=28";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=29";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=29";
+import { EulerTikTokClient } from "./eulerClient.js?v=29";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=29";
+import { AudioController } from "./audio.js?v=29";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=29";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=29";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=29";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -40,6 +40,8 @@ class MysticStandardWebApp {
     this.paperCtx = this.paperCanvas.getContext("2d");
     this.insectArenaEl = document.getElementById("insect-arena");
     this.insectCanvas = document.getElementById("insect-canvas");
+    this.btnInsectZoomIn = document.getElementById("btn-insect-zoom-in");
+    this.btnInsectZoomOut = document.getElementById("btn-insect-zoom-out");
     this.completedLayerCanvas = document.createElement("canvas");
     this.completedLayerCtx = this.completedLayerCanvas.getContext("2d");
     this.cachedStageRect = null;
@@ -66,7 +68,9 @@ class MysticStandardWebApp {
     this.btnConnectToggle = document.getElementById("btn-connect-toggle");
     this.connectBtnLabelEl = document.getElementById("connect-btn-label");
     this.barStatusDotEl = document.getElementById("bar-status-dot");
+    this.btnToggleRanking = document.getElementById("btn-toggle-ranking");
     this.btnFakePortraits = document.getElementById("btn-fake-portraits");
+    this.rankingVisible = true;
     this.btnOpenConfig = document.getElementById("btn-open-config");
     this.btnFullscreen = document.getElementById("btn-fullscreen");
     this.wakeLock = null;
@@ -407,6 +411,27 @@ class MysticStandardWebApp {
         this.audio.unlock();
         this._switchGameMode(e.target.value);
       });
+    }
+
+    // Hide / Reveal Ranking toggle
+    if (this.btnToggleRanking) {
+      this.btnToggleRanking.addEventListener("click", () => {
+        this.audio.unlock();
+        this.rankingVisible = !this.rankingVisible;
+        this.stageEl.classList.toggle("ranking-hidden", !this.rankingVisible);
+        this.btnToggleRanking.classList.toggle("is-active", this.rankingVisible);
+        this.btnToggleRanking.setAttribute("aria-pressed", String(this.rankingVisible));
+        this._resizeCanvas();
+        if (this.gameMode === "insects") this.insectGame.resize();
+      });
+    }
+
+    // Insect Survival +/- Zoom buttons
+    if (this.btnInsectZoomIn) {
+      this.btnInsectZoomIn.addEventListener("click", () => this.insectGame.zoomBy(1.22));
+    }
+    if (this.btnInsectZoomOut) {
+      this.btnInsectZoomOut.addEventListener("click", () => this.insectGame.zoomBy(0.82));
     }
 
     // Subtle icon-only Fake Portraits toggle (no label)
