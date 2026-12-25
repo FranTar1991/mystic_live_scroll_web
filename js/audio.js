@@ -5,7 +5,6 @@
  */
 
 const SFX_FILES = {
-  arrival: "./assets/arrival.wav",
   gift: "./assets/gift.wav",
   rose: "./assets/rose.wav",
   legendary: "./assets/legendary.wav",
