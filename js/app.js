@@ -1,10 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=25";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=25";
-import { EulerTikTokClient } from "./eulerClient.js?v=25";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=25";
-import { AudioController } from "./audio.js?v=25";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=25";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=25";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=26";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=26";
+import { EulerTikTokClient } from "./eulerClient.js?v=26";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=26";
+import { AudioController } from "./audio.js?v=26";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=26";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=26";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=26";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -37,6 +38,8 @@ class MysticStandardWebApp {
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
     this.paperCtx = this.paperCanvas.getContext("2d");
+    this.insectArenaEl = document.getElementById("insect-arena");
+    this.insectCanvas = document.getElementById("insect-canvas");
     this.completedLayerCanvas = document.createElement("canvas");
     this.completedLayerCtx = this.completedLayerCanvas.getContext("2d");
     this.cachedStageRect = null;
@@ -56,6 +59,7 @@ class MysticStandardWebApp {
     this.shoutoutGiftEl = document.getElementById("shoutout-gift");
 
     // Control Bar & Drawer
+    this.selectGameMode = document.getElementById("select-game-mode");
     this.btnPlayPause = document.getElementById("btn-play-pause");
     this.playPauseIconEl = document.getElementById("play-pause-icon");
     this.playPauseLabelEl = document.getElementById("play-pause-label");
@@ -99,6 +103,17 @@ class MysticStandardWebApp {
     // Core Services
     this.domain = new StandardScrollDomain();
     this.audio = new AudioController();
+    this.gameMode = "drawing"; // "drawing" | "insects"
+    this.insectGame = new InsectSurvivalGame({
+      canvasEl: this.insectCanvas,
+      domain: this.domain,
+      onPointsChanged: () => {
+        // Immediate Ranking update when exterminator hits or eliminates an insect
+        this.rankingDirty = false;
+        this.lastRankingRenderMs = performance.now();
+        this._renderRanking();
+      }
+    });
     this.client = new EulerTikTokClient({
       onStatus: (status, message) => this._handleConnectionStatus(status, message),
       onMemberJoin: (user) => this._handleMemberJoin(user),
@@ -294,6 +309,29 @@ class MysticStandardWebApp {
     }
   }
 
+  _switchGameMode(nextMode) {
+    const target = nextMode === "insects" ? "insects" : "drawing";
+    if (this.gameMode === target) return;
+    this.gameMode = target;
+
+    if (target === "insects") {
+      // Cleanly suspend Drawing Mode visuals & audio without touching TikTok connection or points
+      this.audio.stopDrawingLoop();
+      this._hideArtistHand();
+      this._setSpotlightMode("none");
+      this.paperDeskEl.classList.add("hidden");
+      this.insectArenaEl.classList.remove("hidden");
+      if (this.btnFakePortraits) this.btnFakePortraits.classList.add("hidden");
+      this.insectGame.activate();
+    } else {
+      this.insectGame.deactivate();
+      this.insectArenaEl.classList.add("hidden");
+      this.paperDeskEl.classList.remove("hidden");
+      if (this.btnFakePortraits) this.btnFakePortraits.classList.remove("hidden");
+      this._resizeCanvas();
+    }
+  }
+
   _updateFakePortraitsUI() {
     if (!this.btnFakePortraits) return;
     this.btnFakePortraits.classList.toggle("is-active", this.fakePortraitsEnabled);
@@ -357,7 +395,18 @@ class MysticStandardWebApp {
     };
     window.addEventListener("pointerdown", unlockOnce, { passive: true });
     window.addEventListener("touchend", unlockOnce, { passive: true });
-    window.addEventListener("resize", () => this._resizeCanvas());
+    window.addEventListener("resize", () => {
+      this._resizeCanvas();
+      if (this.gameMode === "insects") this.insectGame.resize();
+    });
+
+    // Game Mode Dropdown (Drawing Mode <-> Insect Survival)
+    if (this.selectGameMode) {
+      this.selectGameMode.addEventListener("change", (e) => {
+        this.audio.unlock();
+        this._switchGameMode(e.target.value);
+      });
+    }
 
     // Subtle icon-only Fake Portraits toggle (no label)
     if (this.btnFakePortraits) {
@@ -553,6 +602,11 @@ class MysticStandardWebApp {
     this._updateQueueUI();
     this.rankingDirty = true;
 
+    if (this.gameMode === "insects") {
+      this.insectGame.ensureInsectForParticipant(result.entry);
+      return;
+    }
+
     // Silent join (no sound when a new person joins, per user request)
     if (result.isFreshJoin) {
       this._spawnJoinCue(result.entry.username, result.entry.avatarUrl);
@@ -560,15 +614,24 @@ class MysticStandardWebApp {
   }
 
   _handleLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount }) {
-    this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
+    const res = this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
     this._updateEngagementCountersUI();
     this.rankingDirty = true;
+
+    // In Insect Survival, taps strengthen living insects & respawn eliminated insects after 50 taps
+    if (this.gameMode === "insects" && res?.entry && !res.entry.eliminated) {
+      this.insectGame.ensureInsectForParticipant(res.entry);
+    }
   }
 
   _handleComment({ username, avatarUrl, avatarUrls }) {
-    this.domain.recordComment({ username, avatarUrl, avatarUrls });
+    const res = this.domain.recordComment({ username, avatarUrl, avatarUrls });
     this._updateEngagementCountersUI();
     this.rankingDirty = true;
+
+    if (this.gameMode === "insects" && res?.entry && !res.entry.eliminated) {
+      this.insectGame.ensureInsectForParticipant(res.entry);
+    }
   }
 
   _handleGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount }) {
@@ -580,14 +643,19 @@ class MysticStandardWebApp {
       giftName,
       giftIconUrl,
       repeatCount,
-      isPaused: this.isPaused
+      isPaused: this.isPaused,
+      enqueuePortrait: this.gameMode === "drawing"
     });
     if (!result) return;
 
-    // Update queue, podium & ranking silently on arrival; sounds & effects play ONLY when drawn on screen
+    // Update queue, podium & ranking silently on arrival (no gift visual animations in Insect Survival)
     this._updateQueueUI();
     this._renderPodiumCarousel();
     this.rankingDirty = true;
+
+    if (this.gameMode === "insects" && result.entry) {
+      this.insectGame.ensureInsectForParticipant(result.entry);
+    }
   }
 
   _triggerDrawImpactFlash() {
@@ -1499,8 +1567,11 @@ class MysticStandardWebApp {
     const tick = (now) => {
       window.requestAnimationFrame(tick);
 
-      const isAnimating = Boolean(this.activeDraw) || this.activeJoinCues.length > 0;
-      const targetIntervalMs = isAnimating ? 33 : 66; // 30fps drawing / 15fps idle
+      const isAnimating =
+        this.gameMode === "insects" ||
+        Boolean(this.activeDraw) ||
+        this.activeJoinCues.length > 0;
+      const targetIntervalMs = isAnimating ? 33 : 66; // 30fps active / 15fps idle
       const elapsed = now - lastTickNow;
       if (elapsed < targetIntervalMs) return;
 
@@ -1520,15 +1591,24 @@ class MysticStandardWebApp {
       }
 
       if (!this.isPaused) {
-        // Tick 03:00 countdown timer when connected; trigger Top #1–#3 + Rank #4–#10 recap at 00:00
+        // Tick 03:00 countdown timer when connected
         if (this.connectionStatus === "connected") {
           const expired = this.domain.tickTimer(dtMs / 1000);
           if (expired) {
             this.audio.playSfx("calloutReset", 0.95);
-            this.domain.triggerRoundEndRecap();
+            const recap = this.domain.triggerRoundEndRecap();
             this._updateQueueUI();
             this._updateEngagementCountersUI();
             this._renderRanking();
+
+            if (this.gameMode === "insects") {
+              // Insect Survival: show Top 10 Insect Collection Exhibition instead of pencil drawings!
+              this.domain.rewardQueue = [];
+              this.insectGame.showTop10Exhibition(recap.top10, 7000, () => {
+                this.domain.checkReleaseRecapHold(false);
+                this._updateTimerUI();
+              });
+            }
           }
           this._updateTimerUI();
         }
@@ -1542,7 +1622,9 @@ class MysticStandardWebApp {
           }
         }
 
-        if (this.activeDraw) {
+        if (this.gameMode === "insects") {
+          this.insectGame.update(dtMs, now);
+        } else if (this.activeDraw) {
           this._updateActiveDrawing(dtMs, now);
         } else {
           this._tryStartNextJob(now);

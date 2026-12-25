@@ -263,6 +263,8 @@ export class StandardScrollDomain {
         comments: 0,
         gifts: 0,
         highestTier: "viewer",
+        eliminated: false,
+        respawnTapsAccum: 0,
         joinedAt: now,
         lastUpdatedAt: now
       });
@@ -274,7 +276,7 @@ export class StandardScrollDomain {
     if (!this.recapHold) {
       this.remainingSeconds = this.roundDurationSec;
     }
-    return eligible.length;
+    return { eligibleCount: eligible.length, top10: eligible };
   }
 
   checkReleaseRecapHold(hasActiveRewardDraw) {
@@ -313,6 +315,8 @@ export class StandardScrollDomain {
         comments: 0,
         gifts: 0,
         highestTier: "viewer",
+        eliminated: false,
+        respawnTapsAccum: 0,
         joinedAt: now,
         lastUpdatedAt: now
       };
@@ -334,8 +338,10 @@ export class StandardScrollDomain {
     const isFreshJoin = now - lastJoin > 25000;
     if (isFreshJoin) {
       this.recentJoinCooldown.set(entry.key, now);
-      // Matches desktop RankingRules.pointsPerJoin = 1
-      entry.totalPoints += 1;
+      // Do not revive an eliminated insect via join; only active users receive join points
+      if (!entry.eliminated) {
+        entry.totalPoints += 1;
+      }
     }
 
     let queued = false;
@@ -372,25 +378,37 @@ export class StandardScrollDomain {
       this.totalLikes += safeDelta;
     }
 
+    let respawned = false;
     const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (entry) {
       entry.likes += safeDelta;
-      entry.totalPoints += Math.max(1, Math.round(safeDelta * 0.25));
+      if (entry.eliminated) {
+        // Eliminated insects respawn after 50 taps
+        entry.respawnTapsAccum = (entry.respawnTapsAccum || 0) + safeDelta;
+        if (entry.respawnTapsAccum >= 50) {
+          entry.eliminated = false;
+          entry.respawnTapsAccum = 0;
+          entry.totalPoints = Math.max(10, Math.round(safeDelta * 0.25) + 10);
+          respawned = true;
+        }
+      } else {
+        entry.totalPoints += Math.max(1, Math.round(safeDelta * 0.25));
+      }
     }
-    return { entry, totalLikes: this.totalLikes };
+    return { entry, totalLikes: this.totalLikes, respawned };
   }
 
   recordComment({ username, avatarUrl, avatarUrls }) {
     this.totalComments += 1;
     const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
-    if (entry) {
+    if (entry && !entry.eliminated) {
       entry.comments += 1;
       entry.totalPoints += 2;
     }
     return { entry, totalComments: this.totalComments };
   }
 
-  recordGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount, isPaused = false }) {
+  recordGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount, isPaused = false, enqueuePortrait = true }) {
     const entry = this._upsertParticipant({ username, avatarUrl, avatarUrls });
     if (!entry) return null;
 
@@ -399,6 +417,13 @@ export class StandardScrollDomain {
     const safeRepeat = Math.max(1, Number(repeatCount) || 1);
     const tier = classifyGiftCoins(safeCoins);
 
+    // Gifts always revive an eliminated insect & immediately boost points/health
+    const respawned = Boolean(entry.eliminated);
+    if (entry.eliminated) {
+      entry.eliminated = false;
+      entry.respawnTapsAccum = 0;
+    }
+
     entry.gifts += safeRepeat;
     entry.totalCoins += safeCoins;
     entry.totalPoints += safeCoins * 10;
@@ -406,7 +431,7 @@ export class StandardScrollDomain {
       entry.highestTier = tier.key;
     }
 
-    // Update Standard Mode Top Gifters Podium Carousel (always updates streak & timer even on portrait cooldown)
+    // Update Standard Mode Top Gifters Podium Carousel (always updates streak & timer)
     this._upsertTopGifter({
       entry,
       tier,
@@ -416,6 +441,10 @@ export class StandardScrollDomain {
       nowMs: now,
       isPaused
     });
+
+    if (!enqueuePortrait) {
+      return { entry, job: null, tier, acceptedPortrait: false, merged: false, respawned };
+    }
 
     // Desktop PortraitQueue strategy: if this user ALREADY has a pending gift job in queue,
     // merge their coins/quantity into that single job and auto-upgrade their tier & priority!
@@ -604,10 +633,43 @@ export class StandardScrollDomain {
   }
 
   /**
-   * Returns strictly unique ranked list: #1, #2, #3... (only participants with points > 0, matching desktop)
+   * Insect Survival: Single source of truth for Points === Health.
+   * Deducts up to `damage` (default 10) points directly from the participant's live balance.
+   * When points hit 0, immediately marks the participant as eliminated (can respawn after 50 taps).
+   */
+  applyInsectHit(userKey, damage = 10) {
+    const key = String(userKey || "").trim().toLowerCase();
+    const entry = this.participants.get(key);
+    if (!entry || entry.eliminated || entry.totalPoints <= 0) {
+      return { hit: false, actualDamage: 0, remainingPoints: 0, eliminated: true, entry: null };
+    }
+
+    const actualDamage = Math.min(entry.totalPoints, Math.max(1, Math.round(damage)));
+    entry.totalPoints = Math.max(0, entry.totalPoints - actualDamage);
+    entry.lastUpdatedAt = Date.now();
+
+    let eliminated = false;
+    if (entry.totalPoints <= 0) {
+      entry.totalPoints = 0;
+      entry.eliminated = true;
+      entry.respawnTapsAccum = 0;
+      eliminated = true;
+    }
+
+    return {
+      hit: true,
+      actualDamage,
+      remainingPoints: entry.totalPoints,
+      eliminated,
+      entry
+    };
+  }
+
+  /**
+   * Returns strictly unique ranked list: #1, #2, #3... (only active participants with points > 0, matching desktop)
    */
   getRankedParticipants() {
-    const list = Array.from(this.participants.values()).filter((p) => p.totalPoints > 0);
+    const list = Array.from(this.participants.values()).filter((p) => !p.eliminated && p.totalPoints > 0);
     list.sort((a, b) => {
       if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
       return a.lastUpdatedAt - b.lastUpdatedAt;

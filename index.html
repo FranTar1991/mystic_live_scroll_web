@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=25" />
+  <link rel="stylesheet" href="./styles.css?v=26" />
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -86,8 +86,8 @@
           </div>
         </aside>
 
-        <!-- Right Stage: Parchment Paper Canvas + Queue Badge -->
-        <section id="paper-column" class="paper-column" aria-label="Drawing Canvas">
+        <!-- Right Stage: Drawing Paper Canvas OR Insect Survival Arena -->
+        <section id="paper-column" class="paper-column" aria-label="Game Stage">
           <div id="paper-desk" class="paper-desk">
             <!-- Stacked paper depth sheets -->
             <div class="paper-under-sheet sheet-2" aria-hidden="true"></div>
@@ -120,6 +120,11 @@
                 <div id="canvas-idle-text" class="idle-text">Conecta TikTok para comenzar a dibujar</div>
               </div>
             </div>
+          </div>
+
+          <!-- Insect Survival Mode Arena (coexists independently with Drawing Mode) -->
+          <div id="insect-arena" class="insect-arena hidden" aria-label="Insect Survival">
+            <canvas id="insect-canvas" class="insect-canvas"></canvas>
           </div>
         </section>
       </div>
@@ -241,8 +246,13 @@
         </button>
       </div>
 
-      <!-- BOTTOM: Minimal On-Layout Control Bar (Play/Pause + Connect/Disconnect ONLY) -->
+      <!-- BOTTOM: Minimal On-Layout Control Bar -->
       <footer id="control-bar" class="control-bar" aria-label="Controles">
+        <select id="select-game-mode" class="ctrl-select" aria-label="Modo de juego" title="Modo de juego">
+          <option value="drawing">✏️ Drawing Mode</option>
+          <option value="insects">🪳 Insect Survival</option>
+        </select>
+
         <button id="btn-play-pause" class="ctrl-btn ctrl-play" type="button" aria-pressed="false">
           <span id="play-pause-icon" class="ctrl-icon">⏸</span>
           <span id="play-pause-label">Pausar</span>
@@ -250,7 +260,7 @@
 
         <button id="btn-connect-toggle" class="ctrl-btn ctrl-connect" type="button">
           <span id="bar-status-dot" class="status-dot status-disconnected"></span>
-          <span id="connect-btn-label">Conectar TikTok</span>
+          <span id="connect-btn-label">Conectar</span>
         </button>
 
         <button
@@ -279,6 +289,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js?v=25"></script>
+  <script type="module" src="./js/app.js?v=26"></script>
 </body>
 </html>

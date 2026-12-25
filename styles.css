@@ -787,6 +787,26 @@ body {
   z-index: 2;
 }
 
+/* Insect Survival Arena */
+.insect-arena {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1b140f;
+  border: 1.4px solid rgba(163, 230, 53, 0.35);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.6), inset 0 0 24px rgba(0, 0, 0, 0.45);
+}
+
+.insect-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+
 /* Standard Mode Queue Counters Badge (Upper-Left of Paper) */
 .queue-badge {
   position: absolute;
@@ -1370,8 +1390,24 @@ body {
   transform: scale(0.97);
 }
 
+.ctrl-select {
+  flex: 1.05 1 0;
+  min-width: 0;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  background: rgba(15, 14, 30, 0.94);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 0 6px;
+  outline: none;
+  cursor: pointer;
+}
+
 .ctrl-play {
-  flex: 0.95 1 0;
+  flex: 0.72 1 0;
 }
 
 .ctrl-play.is-paused {
@@ -1381,7 +1417,7 @@ body {
 }
 
 .ctrl-connect {
-  flex: 1.35 1 0;
+  flex: 0.95 1 0;
 }
 
 .ctrl-connect.is-connected {

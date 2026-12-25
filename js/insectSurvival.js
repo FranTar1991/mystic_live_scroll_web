@@ -1,0 +1,1183 @@
+/**
+ * Insect Survival Game Mode (Modular, Self-Contained)
+ * - Single source of truth: reads user points & tier directly from StandardScrollDomain.participants
+ * - Points ARE health (zero separate HP state)
+ * - Virtual world larger than viewport (1200x1800) with 1-finger camera pan + corner radar
+ * - 5 realistic insect species (cockroach, ant, beetle, spider, earwig) + 5 category skins
+ * - Tap-to-squash exterminator combat (-10 pts per hit, 1 hit per tap, short realistic splatter)
+ * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
+ */
+
+const WORLD_W = 1200;
+const WORLD_H = 1800;
+const SPECIES_LIST = ["cockroach", "ant", "beetle", "spider", "earwig"];
+
+const TIER_SKINS = {
+  viewer: {
+    bodyPrimary: "#4a3221",
+    bodySecondary: "#2c1d12",
+    accent: "#6e4e35",
+    legColor: "#24170e",
+    ringColor: "#94a3b8",
+    ichor: "#6b7c32",
+    sheen: null
+  },
+  small: {
+    bodyPrimary: "#0e7490",
+    bodySecondary: "#164e63",
+    accent: "#22d3ee",
+    legColor: "#083344",
+    ringColor: "#00f5d4",
+    ichor: "#2dd4bf",
+    sheen: "rgba(34, 211, 238, 0.35)"
+  },
+  medium: {
+    bodyPrimary: "#be123c",
+    bodySecondary: "#6b0f26",
+    accent: "#fb7185",
+    legColor: "#4c0519",
+    ringColor: "#ff1e56",
+    ichor: "#f43f5e",
+    sheen: "rgba(255, 130, 165, 0.38)"
+  },
+  big: {
+    bodyPrimary: "#7e22ce",
+    bodySecondary: "#3b0764",
+    accent: "#e879f9",
+    legColor: "#2e1065",
+    ringColor: "#d946ef",
+    ichor: "#c084fc",
+    sheen: "rgba(232, 121, 249, 0.42)"
+  },
+  superBig: {
+    bodyPrimary: "#d97706",
+    bodySecondary: "#78350f",
+    accent: "#fde047",
+    legColor: "#451a03",
+    ringColor: "#fde047",
+    ichor: "#facc15",
+    sheen: "rgba(254, 240, 138, 0.5)"
+  }
+};
+
+export class InsectSurvivalGame {
+  constructor({ canvasEl, domain, onPointsChanged }) {
+    this.canvas = canvasEl;
+    this.ctx = canvasEl.getContext("2d");
+    this.domain = domain;
+    this.onPointsChanged = onPointsChanged || (() => {});
+
+    this.active = false;
+    this.width = 280;
+    this.height = 500;
+
+    // Camera viewport inside the larger 1200x1800 virtual world
+    this.camX = (WORLD_W - 280) * 0.5;
+    this.camY = (WORLD_H - 500) * 0.5;
+    this.lastUserPanMs = 0;
+
+    // Entities & transient effects
+    /** @type {Map<string, object>} */
+    this.insects = new Map();
+    /** @type {Array<object>} */
+    this.splatters = [];
+    /** @type {Array<object>} */
+    this.debris = [];
+    /** @type {Array<object>} */
+    this.damagePops = [];
+
+    // Cached CORS-free avatar Images by userKey
+    /** @type {Map<string, HTMLImageElement|null>} */
+    this.avatarCache = new Map();
+
+    // Top 10 Insect Collection Exhibition state
+    this.exhibitionEntries = null;
+    this.exhibitionEndsAtMs = 0;
+    this.onExhibitionFinished = null;
+
+    // Touch / pointer gesture tracking (distinguishes tap vs camera pan)
+    this.activePointerId = null;
+    this.pointerDownX = 0;
+    this.pointerDownY = 0;
+    this.pointerLastX = 0;
+    this.pointerLastY = 0;
+    this.pointerMovedDist = 0;
+    this.pointerHandledHit = false;
+
+    // Pre-baked organic floor tile (built once for fast 30fps iPhone GPU rendering)
+    this.floorPatternCanvas = this._createOrganicFloorTile();
+
+    this._bindPointerEvents();
+  }
+
+  /* =========================================================
+     LIFECYCLE & RESIZE
+     ========================================================= */
+  activate() {
+    this.active = true;
+    this.resize();
+    this.syncAllFromDomain();
+    this._render();
+  }
+
+  deactivate() {
+    this.active = false;
+    this.activePointerId = null;
+    this.exhibitionEntries = null;
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const isTouchMobile = window.innerWidth <= 600;
+    const dpr = isTouchMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const targetW = Math.round(rect.width * dpr);
+    const targetH = Math.round(rect.height * dpr);
+
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    this.width = rect.width;
+    this.height = rect.height;
+    this._clampCamera();
+  }
+
+  /**
+   * Synchronizes active insects with StandardScrollDomain.participants (single source of truth).
+   */
+  syncAllFromDomain() {
+    for (const [key, entry] of this.domain.participants.entries()) {
+      if (!entry.eliminated && entry.totalPoints > 0) {
+        this.ensureInsectForParticipant(entry);
+      } else {
+        this.insects.delete(key);
+      }
+    }
+    // Prune insects whose owners were removed on round reset
+    for (const key of Array.from(this.insects.keys())) {
+      const entry = this.domain.participants.get(key);
+      if (!entry || entry.eliminated || entry.totalPoints <= 0) {
+        this.insects.delete(key);
+      }
+    }
+  }
+
+  ensureInsectForParticipant(entry, spawnNearViewport = true) {
+    if (!entry || entry.eliminated || entry.totalPoints <= 0) return;
+    if (entry.avatarUrl) {
+      this._ensureAvatarLoaded(entry.key, entry.avatarUrl, entry.avatarUrls);
+    }
+
+    if (this.insects.has(entry.key)) return;
+
+    // Cap live insects at 85 for rock-solid iPhone performance
+    if (this.insects.size >= 85) {
+      let lowestKey = null;
+      let lowestPts = Infinity;
+      for (const k of this.insects.keys()) {
+        const p = this.domain.participants.get(k);
+        const pts = p ? p.totalPoints : 0;
+        if (pts < lowestPts) {
+          lowestPts = pts;
+          lowestKey = k;
+        }
+      }
+      if (lowestKey && lowestPts < entry.totalPoints) {
+        this.insects.delete(lowestKey);
+      } else {
+        return;
+      }
+    }
+
+    const hash = hashString(entry.key);
+    const species = SPECIES_LIST[hash % SPECIES_LIST.length];
+    const baseSize = 18 + (hash % 9); // 18..26px body radius
+
+    // Spawn near the visible viewport or slightly outside it so insects crawl in organically
+    let x;
+    let y;
+    if (spawnNearViewport && this.width > 0 && this.height > 0) {
+      const pad = 90;
+      const minX = Math.max(40, this.camX - pad);
+      const maxX = Math.min(WORLD_W - 40, this.camX + this.width + pad);
+      const minY = Math.max(40, this.camY - pad);
+      const maxY = Math.min(WORLD_H - 40, this.camY + this.height + pad);
+      x = minX + Math.random() * Math.max(10, maxX - minX);
+      y = minY + Math.random() * Math.max(10, maxY - minY);
+    } else {
+      x = 60 + Math.random() * (WORLD_W - 120);
+      y = 60 + Math.random() * (WORLD_H - 120);
+    }
+
+    this.insects.set(entry.key, {
+      userKey: entry.key,
+      species,
+      baseSize,
+      x,
+      y,
+      angle: Math.random() * Math.PI * 2,
+      targetAngle: Math.random() * Math.PI * 2,
+      turnTimer: 0.4 + Math.random() * 1.4,
+      pauseTimer: 0,
+      dartTimer: 0,
+      legPhase: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      knockVx: 0,
+      knockVy: 0
+    });
+  }
+
+  /**
+   * Displays the Top 10 Insect Collection Exhibition at the end of a 3-minute round.
+   */
+  showTop10Exhibition(top10Entries, durationMs = 7000, onDone = null) {
+    if (!top10Entries || top10Entries.length === 0) {
+      if (onDone) onDone();
+      return;
+    }
+    this.exhibitionEntries = top10Entries.map((p) => {
+      if (p.avatarUrl) this._ensureAvatarLoaded(p.key, p.avatarUrl, p.avatarUrls);
+      const hash = hashString(p.key);
+      return {
+        ...p,
+        species: SPECIES_LIST[hash % SPECIES_LIST.length]
+      };
+    });
+    this.exhibitionEndsAtMs = performance.now() + durationMs;
+    this.onExhibitionFinished = onDone;
+  }
+
+  /* =========================================================
+     POINTER / TOUCH INPUT (1-TAP SQUASH + 1-FINGER PAN)
+     ========================================================= */
+  _bindPointerEvents() {
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (!this.active || this.exhibitionEntries) return;
+      if (this.activePointerId !== null) return;
+
+      const pt = this._eventToLocal(e);
+      this.activePointerId = e.pointerId;
+      this.pointerDownX = pt.x;
+      this.pointerDownY = pt.y;
+      this.pointerLastX = pt.x;
+      this.pointerLastY = pt.y;
+      this.pointerMovedDist = 0;
+      this.pointerHandledHit = false;
+
+      // Immediate responsive squash if the user taps directly on an insect!
+      const hitOccurred = this._tryHitInsectAtScreen(pt.x, pt.y);
+      if (hitOccurred) {
+        this.pointerHandledHit = true;
+      }
+    });
+
+    this.canvas.addEventListener("pointermove", (e) => {
+      if (!this.active || this.activePointerId !== e.pointerId) return;
+      const pt = this._eventToLocal(e);
+      const dx = pt.x - this.pointerLastX;
+      const dy = pt.y - this.pointerLastY;
+      this.pointerMovedDist += Math.hypot(dx, dy);
+      this.pointerLastX = pt.x;
+      this.pointerLastY = pt.y;
+
+      // Pan the virtual camera when dragging across the floor
+      if (!this.pointerHandledHit && this.pointerMovedDist > 6) {
+        this.camX -= dx;
+        this.camY -= dy;
+        this._clampCamera();
+        this.lastUserPanMs = performance.now();
+      }
+    });
+
+    const releasePointer = (e) => {
+      if (this.activePointerId !== e.pointerId) return;
+      this.activePointerId = null;
+      this.pointerHandledHit = false;
+    };
+    this.canvas.addEventListener("pointerup", releasePointer);
+    this.canvas.addEventListener("pointercancel", releasePointer);
+  }
+
+  _eventToLocal(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    };
+  }
+
+  /**
+   * Registers at most ONE hit per tap against the single closest living insect under the finger.
+   */
+  _tryHitInsectAtScreen(sx, sy) {
+    const wx = sx + this.camX;
+    const wy = sy + this.camY;
+
+    let bestInsect = null;
+    let bestDistSq = Infinity;
+
+    for (const insect of this.insects.values()) {
+      const entry = this.domain.participants.get(insect.userKey);
+      if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
+
+      const hitR = insect.baseSize * 1.2 + 18;
+      const dx = wx - insect.x;
+      const dy = wy - insect.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= hitR * hitR && dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestInsect = insect;
+      }
+    }
+
+    if (!bestInsect) return false;
+
+    const result = this.domain.applyInsectHit(bestInsect.userKey, 10);
+    if (!result.hit) return false;
+
+    const tierKey = result.entry?.highestTier || "viewer";
+    const skin = TIER_SKINS[tierKey] || TIER_SKINS.viewer;
+
+    // Floating -10 damage popup
+    this.damagePops.push({
+      x: bestInsect.x,
+      y: bestInsect.y - bestInsect.baseSize - 8,
+      text: `-${result.actualDamage}`,
+      color: result.eliminated ? "#fde047" : "#f87171",
+      life: 0.65
+    });
+
+    if (result.eliminated) {
+      // Immediately remove from active gameplay & spawn brief realistic squash splatter
+      this.insects.delete(bestInsect.userKey);
+      this._spawnDeathSplatter(bestInsect, skin);
+    } else {
+      // Hit feedback: brief red flash + recoil + tiny ichor droplets
+      bestInsect.hitFlash = 1.0;
+      const recoilAngle = Math.atan2(bestInsect.y - wy, bestInsect.x - wx) + (Math.random() - 0.5) * 0.6;
+      bestInsect.knockVx = Math.cos(recoilAngle) * 180;
+      bestInsect.knockVy = Math.sin(recoilAngle) * 180;
+      bestInsect.targetAngle = recoilAngle;
+      bestInsect.dartTimer = 0.45;
+      this._spawnHitDroplets(bestInsect.x, bestInsect.y, skin.ichor, 5);
+    }
+
+    // Immediately notify app to sync Ranking UI
+    this.onPointsChanged();
+    return true;
+  }
+
+  _spawnDeathSplatter(insect, skin) {
+    // Keep splatter array bounded for memory/thermal hygiene
+    if (this.splatters.length >= 28) {
+      this.splatters.shift();
+    }
+    const blobs = [];
+    for (let i = 0; i < 7; i++) {
+      const a = (Math.PI * 2 * i) / 7 + (Math.random() - 0.5) * 0.5;
+      const dist = insect.baseSize * (0.25 + Math.random() * 0.72);
+      blobs.push({
+        ox: Math.cos(a) * dist,
+        oy: Math.sin(a) * dist,
+        rx: 3 + Math.random() * 6,
+        ry: 2 + Math.random() * 5,
+        rot: Math.random() * Math.PI
+      });
+    }
+    this.splatters.push({
+      x: insect.x,
+      y: insect.y,
+      angle: insect.angle,
+      size: insect.baseSize,
+      ichor: skin.ichor,
+      shell: skin.bodyPrimary,
+      blobs,
+      life: 3.4,
+      maxLife: 3.4
+    });
+
+    // Brief shell & leg debris burst (0.45s)
+    this._spawnHitDroplets(insect.x, insect.y, skin.ichor, 10);
+    for (let i = 0; i < 5; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 65 + Math.random() * 120;
+      this.debris.push({
+        x: insect.x,
+        y: insect.y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        len: 5 + Math.random() * 5,
+        rot: Math.random() * Math.PI,
+        vRot: (Math.random() - 0.5) * 14,
+        color: skin.legColor,
+        life: 0.42
+      });
+    }
+  }
+
+  _spawnHitDroplets(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 110;
+      this.debris.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        len: 0, // circle droplet
+        r: 2 + Math.random() * 2.5,
+        color,
+        life: 0.32 + Math.random() * 0.16
+      });
+    }
+  }
+
+  /* =========================================================
+     UPDATE LOOP (30fps)
+     ========================================================= */
+  update(dtMs, now) {
+    if (!this.active) return;
+
+    // Top 10 Exhibition mode
+    if (this.exhibitionEntries) {
+      if (now >= this.exhibitionEndsAtMs) {
+        const doneCb = this.onExhibitionFinished;
+        this.exhibitionEntries = null;
+        this.onExhibitionFinished = null;
+        this.syncAllFromDomain();
+        if (doneCb) doneCb();
+      }
+      this._render();
+      return;
+    }
+
+    const dt = Math.min(0.08, Math.max(0.001, dtMs / 1000));
+
+    // Update each living insect based on its owner's live points from domain
+    for (const [key, insect] of this.insects.entries()) {
+      const entry = this.domain.participants.get(key);
+      if (!entry || entry.eliminated || entry.totalPoints <= 0) {
+        this.insects.delete(key);
+        continue;
+      }
+
+      const pts = entry.totalPoints;
+      // Points-based speed progression (slow predictable -> medium erratic -> fast but catchable)
+      const baseSpeed = computeSpeedFromPoints(pts);
+
+      if (insect.hitFlash > 0) {
+        insect.hitFlash = Math.max(0, insect.hitFlash - dt * 5);
+      }
+
+      // Natural wandering / pausing / darting AI
+      if (insect.pauseTimer > 0) {
+        insect.pauseTimer -= dt;
+      } else {
+        insect.turnTimer -= dt;
+        if (insect.turnTimer <= 0) {
+          const unpredictability = pts >= 80 ? 2.2 : (pts >= 20 ? 1.45 : 0.85);
+          insect.targetAngle = insect.angle + (Math.random() - 0.5) * Math.PI * unpredictability;
+          insect.turnTimer = pts >= 80
+            ? (0.28 + Math.random() * 0.65)
+            : (pts >= 20 ? (0.45 + Math.random() * 1.0) : (0.9 + Math.random() * 1.5));
+
+          // Low/medium insects occasionally pause briefly like real bugs
+          if (pts < 60 && Math.random() < 0.18) {
+            insect.pauseTimer = 0.25 + Math.random() * 0.45;
+          } else if (pts >= 30 && Math.random() < 0.26) {
+            insect.dartTimer = 0.28 + Math.random() * 0.25;
+          }
+        }
+      }
+
+      if (insect.dartTimer > 0) {
+        insect.dartTimer = Math.max(0, insect.dartTimer - dt);
+      }
+
+      // Smoothly steer toward targetAngle
+      const angleDiff = normalizeAngle(insect.targetAngle - insect.angle);
+      insect.angle += angleDiff * Math.min(1, dt * (pts >= 60 ? 9.5 : 5.5));
+
+      const dartMul = insect.dartTimer > 0 ? 1.38 : 1.0;
+      const moveSpeed = insect.pauseTimer > 0 ? 0 : baseSpeed * dartMul;
+
+      insect.x += (Math.cos(insect.angle) * moveSpeed + insect.knockVx) * dt;
+      insect.y += (Math.sin(insect.angle) * moveSpeed + insect.knockVy) * dt;
+      insect.knockVx *= Math.pow(0.05, dt);
+      insect.knockVy *= Math.pow(0.05, dt);
+
+      // Softly steer back inside world edges
+      const edgePad = 42;
+      if (insect.x < edgePad) {
+        insect.x = edgePad;
+        insect.targetAngle = (Math.random() - 0.5) * 1.0;
+        insect.angle = insect.targetAngle;
+      } else if (insect.x > WORLD_W - edgePad) {
+        insect.x = WORLD_W - edgePad;
+        insect.targetAngle = Math.PI + (Math.random() - 0.5) * 1.0;
+        insect.angle = insect.targetAngle;
+      }
+      if (insect.y < edgePad) {
+        insect.y = edgePad;
+        insect.targetAngle = Math.PI * 0.5 + (Math.random() - 0.5) * 1.0;
+        insect.angle = insect.targetAngle;
+      } else if (insect.y > WORLD_H - edgePad) {
+        insect.y = WORLD_H - edgePad;
+        insect.targetAngle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.0;
+        insect.angle = insect.targetAngle;
+      }
+
+      insect.legPhase += (moveSpeed * 0.16 + 2.0) * dt;
+    }
+
+    // Gentle camera drift toward active insect centroid if user hasn't manually panned for 6s
+    if (this.insects.size > 0 && now - this.lastUserPanMs > 6000) {
+      let sumX = 0;
+      let sumY = 0;
+      let count = 0;
+      for (const ins of this.insects.values()) {
+        sumX += ins.x;
+        sumY += ins.y;
+        count += 1;
+      }
+      const targetCamX = sumX / count - this.width * 0.5;
+      const targetCamY = sumY / count - this.height * 0.5;
+      this.camX += (targetCamX - this.camX) * Math.min(1, dt * 0.45);
+      this.camY += (targetCamY - this.camY) * Math.min(1, dt * 0.45);
+      this._clampCamera();
+    }
+
+    // Update splatters, debris & damage popups
+    for (let i = this.splatters.length - 1; i >= 0; i--) {
+      this.splatters[i].life -= dt;
+      if (this.splatters[i].life <= 0) this.splatters.splice(i, 1);
+    }
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const d = this.debris[i];
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vx *= Math.pow(0.08, dt);
+      d.vy *= Math.pow(0.08, dt);
+      if (d.rot !== undefined) d.rot += d.vRot * dt;
+      d.life -= dt;
+      if (d.life <= 0) this.debris.splice(i, 1);
+    }
+    for (let i = this.damagePops.length - 1; i >= 0; i--) {
+      const pop = this.damagePops[i];
+      pop.y -= 36 * dt;
+      pop.life -= dt;
+      if (pop.life <= 0) this.damagePops.splice(i, 1);
+    }
+
+    this._render();
+  }
+
+  _clampCamera() {
+    const maxX = Math.max(0, WORLD_W - this.width);
+    const maxY = Math.max(0, WORLD_H - this.height);
+    this.camX = Math.max(0, Math.min(maxX, this.camX));
+    this.camY = Math.max(0, Math.min(maxY, this.camY));
+  }
+
+  /* =========================================================
+     RENDERING (ORGANIC ENVIRONMENT + INSECTS + TOP 10 CASE)
+     ========================================================= */
+  _render() {
+    const ctx = this.ctx;
+    const w = this.width;
+    const h = this.height;
+    if (w <= 0 || h <= 0) return;
+
+    if (this.exhibitionEntries) {
+      this._renderTop10Exhibition(ctx, w, h);
+      return;
+    }
+
+    // 1. Tile organic weathered floor background scrolled by camera offset
+    const tile = this.floorPatternCanvas;
+    const tw = tile.width;
+    const th = tile.height;
+    const startX = -((this.camX % tw) + tw) % tw;
+    const startY = -((this.camY % th) + th) % th;
+    for (let y = startY; y < h; y += th) {
+      for (let x = startX; x < w; x += tw) {
+        ctx.drawImage(tile, x, y);
+      }
+    }
+
+    // 2. Render world-space entities
+    ctx.save();
+    ctx.translate(-this.camX, -this.camY);
+
+    // World boundary walls (subtle dark trim)
+    ctx.strokeStyle = "rgba(255, 210, 140, 0.14)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, WORLD_W - 8, WORLD_H - 8);
+
+    // 2a. Realistic squash splatters on the floor
+    for (const sp of this.splatters) {
+      if (!this._inView(sp.x, sp.y, 60)) continue;
+      const alpha = Math.min(1, sp.life / 1.2) * 0.85;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(sp.x, sp.y);
+      ctx.fillStyle = sp.ichor;
+      for (const b of sp.blobs) {
+        ctx.beginPath();
+        ctx.ellipse(b.ox, b.oy, b.rx, b.ry, b.rot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Flattened deformed carapace remnant
+      ctx.rotate(sp.angle);
+      ctx.fillStyle = sp.shell;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, sp.size * 0.72, sp.size * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 2b. Living insects + clearly visible owner profile picture & live points
+    for (const insect of this.insects.values()) {
+      if (!this._inView(insect.x, insect.y, 70)) continue;
+      const entry = this.domain.participants.get(insect.userKey);
+      if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
+
+      const tierKey = entry.highestTier || "viewer";
+      const skin = TIER_SKINS[tierKey] || TIER_SKINS.viewer;
+      const avatarImg = this.avatarCache.get(insect.userKey) || null;
+      this._drawInsect(ctx, insect, entry, skin, avatarImg);
+    }
+
+    // 2c. Short flying debris & ichor droplets
+    for (const d of this.debris) {
+      if (!this._inView(d.x, d.y, 30)) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, d.life * 2.4));
+      if (d.len > 0) {
+        ctx.translate(d.x, d.y);
+        ctx.rotate(d.rot);
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-d.len * 0.5, 0);
+        ctx.lineTo(d.len * 0.5, 0);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 2d. Floating -10 damage popups
+    ctx.save();
+    ctx.font = "900 13px Outfit, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const pop of this.damagePops) {
+      if (!this._inView(pop.x, pop.y, 40)) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(1, pop.life * 1.8));
+      ctx.fillStyle = "#000000";
+      ctx.fillText(pop.text, pop.x + 1, pop.y + 1);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+    }
+    ctx.restore();
+
+    ctx.restore();
+
+    // 3. Compact corner radar minimap (shows insects outside viewport + current camera box)
+    this._drawRadarMinimap(ctx, w, h);
+
+    // 4. Empty state hint if no insects yet
+    if (this.insects.size === 0) {
+      ctx.save();
+      ctx.fillStyle = "rgba(248, 250, 252, 0.72)";
+      ctx.font = "700 12px Outfit, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("🪳 Esperando insectos en el LIVE…", w * 0.5, h * 0.48);
+      ctx.font = "600 10px Outfit, sans-serif";
+      ctx.fillStyle = "rgba(226, 232, 240, 0.55)";
+      ctx.fillText("Toca los insectos (-10 pts) · Arrastra para explorar", w * 0.5, h * 0.53);
+      ctx.restore();
+    }
+  }
+
+  _drawInsect(ctx, insect, entry, skin, avatarImg) {
+    const s = insect.baseSize;
+    ctx.save();
+    ctx.translate(insect.x, insect.y);
+
+    // Subtle ground shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.34)";
+    ctx.beginPath();
+    ctx.ellipse(3, 5, s * 0.92, s * 0.62, insect.angle, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotated insect body & animated legs
+    ctx.save();
+    ctx.rotate(insect.angle);
+    drawInsectBody(ctx, insect.species, s, skin, insect.legPhase, insect.hitFlash, entry.highestTier === "superBig");
+    ctx.restore();
+
+    // Upright clearly-visible Profile Picture badge + live points pill above insect
+    const avR = Math.max(10, Math.min(14, s * 0.56));
+    const avY = -s - avR * 0.45;
+
+    ctx.save();
+    // Avatar circular clip
+    ctx.beginPath();
+    ctx.arc(0, avY, avR, 0, Math.PI * 2);
+    ctx.fillStyle = "#111827";
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, avY, avR - 1.5, 0, Math.PI * 2);
+    ctx.clip();
+    if (avatarImg && avatarImg.naturalWidth > 0) {
+      ctx.drawImage(avatarImg, -(avR - 1.5), avY - (avR - 1.5), (avR - 1.5) * 2, (avR - 1.5) * 2);
+    } else {
+      ctx.fillStyle = skin.bodyPrimary;
+      ctx.fillRect(-avR, avY - avR, avR * 2, avR * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `800 ${Math.round(avR)}px Outfit, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(entry.username.slice(0, 1).toUpperCase(), 0, avY + 0.5);
+    }
+    ctx.restore();
+
+    // Tier-colored ring around avatar
+    ctx.beginPath();
+    ctx.arc(0, avY, avR, 0, Math.PI * 2);
+    ctx.strokeStyle = insect.hitFlash > 0.2 ? "#ef4444" : skin.ringColor;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Live points (= health!) pill directly below avatar
+    const ptsLabel = `${entry.totalPoints}`;
+    ctx.font = "900 9px Outfit, sans-serif";
+    const pw = Math.max(20, ctx.measureText(ptsLabel).width + 8);
+    const py = avY + avR - 2;
+    ctx.fillStyle = "rgba(5, 7, 18, 0.88)";
+    roundRectPath(ctx, -pw * 0.5, py, pw, 12, 999);
+    ctx.fill();
+    ctx.strokeStyle = skin.ringColor;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(ptsLabel, 0, py + 6.5);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  _drawRadarMinimap(ctx, w, h) {
+    const mapW = 54;
+    const mapH = Math.round(mapW * (WORLD_H / WORLD_W));
+    const mx = w - mapW - 8;
+    const my = 8;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(7, 9, 20, 0.72)";
+    roundRectPath(ctx, mx, my, mapW, mapH, 6);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Viewport rectangle
+    const vx = mx + (this.camX / WORLD_W) * mapW;
+    const vy = my + (this.camY / WORLD_H) * mapH;
+    const vw = (this.width / WORLD_W) * mapW;
+    const vh = (this.height / WORLD_H) * mapH;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(vx, vy, vw, vh);
+
+    // Insect dots
+    for (const ins of this.insects.values()) {
+      const entry = this.domain.participants.get(ins.userKey);
+      if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
+      const skin = TIER_SKINS[entry.highestTier || "viewer"] || TIER_SKINS.viewer;
+      const dx = mx + (ins.x / WORLD_W) * mapW;
+      const dy = my + (ins.y / WORLD_H) * mapH;
+      ctx.fillStyle = skin.ringColor;
+      ctx.fillRect(dx - 1.2, dy - 1.2, 2.4, 2.4);
+    }
+
+    // Alive count pill top-left
+    const aliveText = `🪳 ${this.insects.size}`;
+    ctx.font = "800 10px Outfit, sans-serif";
+    const aw = ctx.measureText(aliveText).width + 14;
+    ctx.fillStyle = "rgba(7, 9, 20, 0.78)";
+    roundRectPath(ctx, 8, 8, aw, 20, 999);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.45)";
+    ctx.stroke();
+    ctx.fillStyle = "#e0f2fe";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(aliveText, 8 + aw * 0.5, 18.5);
+    ctx.restore();
+  }
+
+  /**
+   * Top 10 Insect Collection / Entomology Case Showcase (replaces pencil drawing at 3-min reset!)
+   */
+  _renderTop10Exhibition(ctx, w, h) {
+    // Rich dark entomology display case backdrop
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#1c140e");
+    grad.addColorStop(1, "#0d0907");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(253, 224, 71, 0.55)";
+    ctx.lineWidth = 2;
+    roundRectPath(ctx, 6, 6, w - 12, h - 12, 10);
+    ctx.stroke();
+
+    // Header
+    ctx.fillStyle = "#fde047";
+    ctx.font = "900 13px Outfit, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText("🏆 TOP 10 · COLECCIÓN DE INSECTOS", w * 0.5, 14);
+
+    const list = this.exhibitionEntries || [];
+    const cols = 2;
+    const rows = 5;
+    const padX = 12;
+    const topY = 38;
+    const availW = w - padX * 2;
+    const availH = h - topY - 12;
+    const cellW = (availW - 8) / cols;
+    const cellH = (availH - (rows - 1) * 6) / rows;
+
+    for (let i = 0; i < Math.min(10, list.length); i++) {
+      const item = list[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cx = padX + col * (cellW + 8);
+      const cy = topY + row * (cellH + 6);
+      const skin = TIER_SKINS[item.highestTier || "viewer"] || TIER_SKINS.viewer;
+
+      // Specimen pinned card
+      ctx.fillStyle = i < 3 ? "rgba(45, 31, 18, 0.92)" : "rgba(26, 20, 16, 0.88)";
+      roundRectPath(ctx, cx, cy, cellW, cellH, 8);
+      ctx.fill();
+      ctx.strokeStyle = i === 0 ? "#fde047" : (i === 1 ? "#22d3ee" : (i === 2 ? "#f472b6" : "rgba(255,255,255,0.16)"));
+      ctx.lineWidth = i < 3 ? 1.5 : 1;
+      ctx.stroke();
+
+      // Pinned insect illustration on left side of card
+      const insX = cx + 22;
+      const insY = cy + cellH * 0.54;
+      ctx.save();
+      ctx.translate(insX, insY);
+      ctx.rotate(-Math.PI * 0.35);
+      drawInsectBody(ctx, item.species, Math.min(14, cellH * 0.24), skin, 0, 0, item.highestTier === "superBig");
+      ctx.restore();
+
+      // Owner avatar circle
+      const avX = cx + cellW - 18;
+      const avY = cy + cellH * 0.5;
+      const avR = Math.min(13, cellH * 0.28);
+      const avImg = this.avatarCache.get(item.key);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+      ctx.clip();
+      if (avImg && avImg.naturalWidth > 0) {
+        ctx.drawImage(avImg, avX - avR, avY - avR, avR * 2, avR * 2);
+      } else {
+        ctx.fillStyle = skin.bodyPrimary;
+        ctx.fillRect(avX - avR, avY - avR, avR * 2, avR * 2);
+      }
+      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+      ctx.strokeStyle = skin.ringColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Rank + Username + Points
+      const rankLabel = i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : `#${i + 1}`));
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "800 10px Outfit, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${rankLabel} ${item.username.slice(0, 10)}`, cx + 40, cy + cellH * 0.36);
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "800 9.5px Outfit, sans-serif";
+      ctx.fillText(`${item.totalPoints} pts`, cx + 40, cy + cellH * 0.68);
+    }
+  }
+
+  _inView(wx, wy, margin) {
+    return (
+      wx >= this.camX - margin &&
+      wx <= this.camX + this.width + margin &&
+      wy >= this.camY - margin &&
+      wy <= this.camY + this.height + margin
+    );
+  }
+
+  _ensureAvatarLoaded(key, primaryUrl, fallbackUrls = []) {
+    if (this.avatarCache.has(key)) return;
+    this.avatarCache.set(key, null);
+
+    const urls = [primaryUrl, ...(Array.isArray(fallbackUrls) ? fallbackUrls : [])].filter(
+      (u) => typeof u === "string" && /^https?:\/\//i.test(u)
+    );
+    if (urls.length === 0) return;
+
+    const tryIdx = (idx) => {
+      if (idx >= urls.length) return;
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => {
+        if (img.naturalWidth > 0) {
+          this.avatarCache.set(key, img);
+        } else {
+          tryIdx(idx + 1);
+        }
+      };
+      img.onerror = () => tryIdx(idx + 1);
+      img.src = urls[idx];
+    };
+    tryIdx(0);
+  }
+
+  _createOrganicFloorTile() {
+    const size = 256;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext("2d");
+
+    // Damp weathered dark wood / organic soil surface
+    ctx.fillStyle = "#261d16";
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle wood plank seams
+    ctx.strokeStyle = "rgba(12, 8, 5, 0.55)";
+    ctx.lineWidth = 2;
+    for (let y = 0; y < size; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+
+    // Subtle organic grain & damp stains
+    for (let i = 0; i < 90; i++) {
+      const gx = (i * 73) % size;
+      const gy = (i * 137) % size;
+      ctx.fillStyle = i % 3 === 0 ? "rgba(92, 74, 48, 0.14)" : "rgba(16, 12, 8, 0.18)";
+      ctx.fillRect(gx, gy, 18 + (i % 24), 2);
+    }
+    for (let i = 0; i < 6; i++) {
+      const sx = (i * 53 + 20) % size;
+      const sy = (i * 89 + 30) % size;
+      ctx.fillStyle = "rgba(56, 68, 34, 0.10)";
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, 18 + (i % 12), 11 + (i % 8), i, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    return c;
+  }
+}
+
+/* =========================================================
+   INSECT DRAWING PRIMITIVES (5 SPECIES + CATEGORY SKINS)
+   ========================================================= */
+function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
+  const legColor = hitFlash > 0.25 ? "#fca5a5" : skin.legColor;
+  const primary = hitFlash > 0.25 ? "#ef4444" : skin.bodyPrimary;
+  const secondary = hitFlash > 0.25 ? "#991b1b" : skin.bodySecondary;
+  const accent = hitFlash > 0.25 ? "#fecaca" : skin.accent;
+
+  // 1. Articulated scurrying legs
+  const legPairs = species === "spider" ? 4 : 3;
+  ctx.strokeStyle = legColor;
+  ctx.lineWidth = Math.max(1.4, s * 0.085);
+  ctx.lineCap = "round";
+
+  for (let i = 0; i < legPairs; i++) {
+    const t = (i / (legPairs - 1)) - 0.5; // -0.5 .. 0.5 along body
+    const baseX = -t * s * 0.85;
+    const wiggle = Math.sin(legPhase + i * 2.1) * s * 0.22;
+    const reach = species === "spider" ? s * 1.15 : s * 0.85;
+
+    // Left leg
+    ctx.beginPath();
+    ctx.moveTo(baseX, -s * 0.22);
+    ctx.quadraticCurveTo(baseX + wiggle * 0.5, -reach * 0.72, baseX + wiggle, -reach);
+    ctx.stroke();
+
+    // Right leg
+    ctx.beginPath();
+    ctx.moveTo(baseX, s * 0.22);
+    ctx.quadraticCurveTo(baseX - wiggle * 0.5, reach * 0.72, baseX - wiggle, reach);
+    ctx.stroke();
+  }
+
+  // 2. Species-specific body silhouette
+  if (species === "spider") {
+    // Round abdomen + cephalothorax
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.36, 0, s * 0.56, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(-s * 0.36, 0, s * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = secondary;
+    ctx.beginPath();
+    ctx.arc(s * 0.32, 0, s * 0.30, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (species === "ant") {
+    // 3 distinct segments (gaster, thorax, head) + mandibles
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.55, 0, s * 0.42, s * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = secondary;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.28, s * 0.20, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.arc(s * 0.46, 0, s * 0.26, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (species === "beetle") {
+    // Glossy split-elytra armoured shell
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.1, 0, s * 0.78, s * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.84, 0);
+    ctx.lineTo(s * 0.34, 0);
+    ctx.stroke();
+
+    ctx.fillStyle = secondary;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.52, 0, s * 0.26, s * 0.34, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Specular metallic sheen
+    if (skin.sheen) {
+      ctx.fillStyle = skin.sheen;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.15, -s * 0.2, s * 0.42, s * 0.14, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (species === "earwig") {
+    // Slender segmented body + tail pincers
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(-s * 0.92, -s * 0.12, s * 0.22, -0.8, 1.4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-s * 0.92, s * 0.12, s * 0.22, -1.4, 0.8);
+    ctx.stroke();
+
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.85, s * 0.30, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.fillRect(-s * 0.3, -s * 0.22, s * 0.12, s * 0.44);
+    ctx.fillRect(s * 0.1, -s * 0.22, s * 0.12, s * 0.44);
+  } else {
+    // Cockroach: elongated oval carapace + pronotum shield
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.12, 0, s * 0.86, s * 0.46, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = secondary;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.46, 0, s * 0.32, s * 0.36, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.45, -s * 0.25);
+    ctx.lineTo(-s * 0.45, s * 0.25);
+    ctx.moveTo(-s * 0.1, -s * 0.32);
+    ctx.lineTo(-s * 0.1, s * 0.32);
+    ctx.stroke();
+  }
+
+  // 3. Twitching antennae (for non-spiders)
+  if (species !== "spider") {
+    const antTwitch = Math.sin(legPhase * 1.4) * 0.18;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.62, -s * 0.12);
+    ctx.quadraticCurveTo(s * 1.05, -s * (0.45 + antTwitch), s * 1.38, -s * (0.28 + antTwitch));
+    ctx.moveTo(s * 0.62, s * 0.12);
+    ctx.quadraticCurveTo(s * 1.05, s * (0.45 - antTwitch), s * 1.38, s * (0.28 - antTwitch));
+    ctx.stroke();
+  }
+
+  // 4. Leyenda royal crown crest on carapace
+  if (isLegend) {
+    ctx.fillStyle = "#fde047";
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function computeSpeedFromPoints(points) {
+  const pts = Math.max(1, Number(points) || 1);
+  // Smooth curve: 1pt -> ~48 px/s, 25pt -> ~98 px/s, 100pt -> ~168 px/s, capped at 230 px/s so always catchable
+  const speed = 44 + Math.sqrt(pts) * 12.5;
+  return Math.max(44, Math.min(230, speed));
+}
+
+function normalizeAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
