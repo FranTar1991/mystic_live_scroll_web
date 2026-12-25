@@ -1,11 +1,11 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=29";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=29";
-import { EulerTikTokClient } from "./eulerClient.js?v=29";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=29";
-import { AudioController } from "./audio.js?v=29";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=29";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=29";
-import { InsectSurvivalGame } from "./insectSurvival.js?v=29";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=30";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=30";
+import { EulerTikTokClient } from "./eulerClient.js?v=30";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=30";
+import { AudioController } from "./audio.js?v=30";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=30";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=30";
+import { InsectSurvivalGame } from "./insectSurvival.js?v=30";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -600,11 +600,14 @@ class MysticStandardWebApp {
       this._showConnectionMessage(message, true);
     } else if (status === "error") {
       this.btnConnectToggle.classList.remove("is-connected");
-      this.connectBtnLabelEl.textContent = "Conectar TikTok";
+      this.connectBtnLabelEl.textContent = "Conectar";
       this.btnDrawerConnect.textContent = "Conectar a TikTok";
       this.btnDrawerConnect.classList.remove("disconnect");
       this._showConnectionMessage(message || "Error de conexión", false);
-      this._openDrawer();
+      // Only auto-open the drawer on initial connect failure (never interrupt an active session)
+      if (!this.client.hasConnectedOnce) {
+        this._openDrawer();
+      }
     } else {
       this.btnConnectToggle.classList.remove("is-connected");
       this.connectBtnLabelEl.textContent = "Conectar TikTok";

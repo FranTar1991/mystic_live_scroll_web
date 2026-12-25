@@ -19,7 +19,9 @@ export class EulerTikTokClient {
     this.apiKey = "";
     this.manualDisconnect = false;
     this.reconnectTimer = null;
+    this.keepaliveTimer = null;
     this.reconnectAttempts = 0;
+    this.hasConnectedOnce = false;
 
     // Exact desktop tiktok-worker.mjs streak/combo coalescing + late repeatEnd dedup
     this.pendingCombos = new Map();
@@ -55,6 +57,7 @@ export class EulerTikTokClient {
     this.apiKey = apiKey;
     this.manualDisconnect = false;
     this.reconnectAttempts = 0;
+    this.hasConnectedOnce = false;
 
     this._openSocket();
   }
@@ -62,6 +65,7 @@ export class EulerTikTokClient {
   disconnect(silent = false) {
     this.manualDisconnect = true;
     this._clearReconnectTimer();
+    this._clearKeepaliveTimer();
     this._flushAllPendingCombos();
 
     if (this.ws) {
@@ -105,6 +109,8 @@ export class EulerTikTokClient {
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.reconnectAttempts = 0;
+      this.hasConnectedOnce = true;
+      this._startKeepaliveTimer();
       this.onStatus("connected", `En vivo con @${this.username}`);
     };
 
@@ -121,6 +127,7 @@ export class EulerTikTokClient {
     socket.onclose = (event) => {
       if (this.ws !== socket) return;
       this.ws = null;
+      this._clearKeepaliveTimer();
       this._flushAllPendingCombos();
 
       if (this.manualDisconnect) {
@@ -128,26 +135,43 @@ export class EulerTikTokClient {
         return;
       }
 
-      const reason = interpretCloseEvent(event);
+      const reason = interpretCloseEvent(event, this.hasConnectedOnce);
       if (reason.fatal) {
         this.onStatus("error", reason.message);
         return;
       }
 
+      // Silently auto-reconnect with capped backoff so mobile NAT/proxy drops never interrupt the LIVE
       this.reconnectAttempts += 1;
-      if (this.reconnectAttempts > 5) {
-        this.onStatus("error", `${reason.message} (reintentos agotados)`);
-        return;
-      }
-
-      const delayMs = Math.min(12000, 1800 * this.reconnectAttempts);
-      this.onStatus("connecting", `${reason.message} · Reintentando…`);
+      const delayMs = Math.min(10000, 1500 * Math.min(6, this.reconnectAttempts));
+      this.onStatus("connecting", `Reconectando con @${this.username}…`);
       this.reconnectTimer = window.setTimeout(() => {
         if (!this.manualDisconnect) {
           this._openSocket();
         }
       }, delayMs);
     };
+  }
+
+  _startKeepaliveTimer() {
+    this._clearKeepaliveTimer();
+    // Periodic lightweight ping keeps mobile/NAT WebSocket sessions alive past 3-minute idle boundaries
+    this.keepaliveTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({ type: "ping" }));
+        } catch {
+          // ignore
+        }
+      }
+    }, 25000);
+  }
+
+  _clearKeepaliveTimer() {
+    if (this.keepaliveTimer !== null) {
+      window.clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
   }
 
   _clearReconnectTimer() {
@@ -454,7 +478,7 @@ function firstUrl(list) {
   return urls.find((u) => /\.(jpe?g|png|webp)(\?|$)/i.test(u)) || urls[0] || "";
 }
 
-function interpretCloseEvent(event) {
+function interpretCloseEvent(event, hasConnectedOnce = false) {
   const code = event?.code || 0;
   const rawReason = String(event?.reason || "").trim();
 
@@ -464,7 +488,7 @@ function interpretCloseEvent(event) {
       message: rawReason || "API Key de EulerStream inválida o sin permisos."
     };
   }
-  if (code === 4004 || code === 4404 || /offline|not live/i.test(rawReason)) {
+  if (!hasConnectedOnce && (code === 4004 || code === 4404 || /offline|not live/i.test(rawReason))) {
     return {
       fatal: true,
       message: rawReason || "El usuario no está en LIVE en este momento."
