@@ -1,9 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=18";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=18";
-import { EulerTikTokClient } from "./eulerClient.js?v=18";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=18";
-import { AudioController } from "./audio.js?v=18";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=18";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=19";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=19";
+import { EulerTikTokClient } from "./eulerClient.js?v=19";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=19";
+import { AudioController } from "./audio.js?v=19";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=19";
+import { ArcadeMiniGame } from "./arcadeMiniGame.js?v=19";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -35,6 +36,8 @@ class MysticStandardWebApp {
     this.paperSheetEl = document.getElementById("paper-sheet");
     this.paperCanvas = document.getElementById("paper-canvas");
     this.paperCtx = this.paperCanvas.getContext("2d");
+    this.arcadeCanvas = document.getElementById("arcade-canvas");
+    this.arcadeGame = new ArcadeMiniGame(this.arcadeCanvas);
     this.canvasIdleHintEl = document.getElementById("canvas-idle-hint");
     this.canvasIdleTextEl = document.getElementById("canvas-idle-text");
 
@@ -66,10 +69,16 @@ class MysticStandardWebApp {
     this.cameraPipVideoEl = document.getElementById("camera-pip-video");
     this.cameraPipErrorEl = document.getElementById("camera-pip-error");
     this.btnCameraEye = document.getElementById("btn-camera-eye");
+    this.btnCameraFlip = document.getElementById("btn-camera-flip");
     this.cameraEyeOpenSvg = document.getElementById("camera-eye-open-svg");
     this.cameraEyeClosedSvg = document.getElementById("camera-eye-closed-svg");
     this.cameraStream = null;
     this.cameraOpen = false;
+    this.cameraFacingMode = "user"; // "user" (front) | "environment" (back)
+
+    // Inactivity tracker for 30s Retro Arcade Mini-Game
+    this.lastLiveActivityMs = performance.now();
+    this.arcadeIdleDelayMs = 30000;
 
     this.connectDrawerEl = document.getElementById("connect-drawer");
     this.drawerStatusDotEl = document.getElementById("drawer-status-dot");
@@ -232,6 +241,22 @@ class MysticStandardWebApp {
     this.cameraEyeOpenSvg.classList.add("hidden");
     this.cameraEyeClosedSvg.classList.remove("hidden");
     this.btnCameraEye.setAttribute("aria-pressed", "true");
+    await this._startCameraStream();
+  }
+
+  async _flipCameraFacing() {
+    if (!this.cameraOpen) return;
+    this.cameraFacingMode = this.cameraFacingMode === "user" ? "environment" : "user";
+    await this._startCameraStream();
+  }
+
+  async _startCameraStream() {
+    if (this.cameraStream) {
+      this.cameraStream.getTracks().forEach((t) => t.stop());
+      this.cameraStream = null;
+    }
+    this.cameraPipErrorEl.classList.add("hidden");
+    this.cameraPipVideoEl.classList.toggle("back-cam", this.cameraFacingMode === "environment");
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       this.cameraPipErrorEl.textContent = "Cámara no disponible";
@@ -241,7 +266,11 @@ class MysticStandardWebApp {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 480 }, height: { ideal: 640 } },
+        video: {
+          facingMode: { ideal: this.cameraFacingMode },
+          width: { ideal: 480 },
+          height: { ideal: 640 }
+        },
         audio: false
       });
       if (!this.cameraOpen) {
@@ -254,6 +283,13 @@ class MysticStandardWebApp {
     } catch {
       this.cameraPipErrorEl.textContent = "Permite acceso a la cámara";
       this.cameraPipErrorEl.classList.remove("hidden");
+    }
+  }
+
+  _markLiveActivity() {
+    this.lastLiveActivityMs = performance.now();
+    if (this.arcadeGame.active) {
+      this.arcadeGame.hide();
     }
   }
 
@@ -314,7 +350,15 @@ class MysticStandardWebApp {
       window.removeEventListener("pointerdown", unlockOnce);
     };
     window.addEventListener("pointerdown", unlockOnce, { passive: true });
-    window.addEventListener("resize", () => this._resizeCanvas());
+    window.addEventListener("resize", () => {
+      this._resizeCanvas();
+      this.arcadeGame.resize();
+    });
+
+    // Tapping the arcade mini-game canvas directly also fires the spaceship laser
+    this.arcadeCanvas.addEventListener("pointerdown", () => {
+      this.arcadeGame.fireFromTap(1);
+    }, { passive: true });
 
     // Play / Pause Drawings + Timer + Podium TTL
     this.btnPlayPause.addEventListener("click", () => {
@@ -359,9 +403,15 @@ class MysticStandardWebApp {
 
     this.btnCloseDrawer.addEventListener("click", () => this._closeDrawer());
 
-    // Lower-Left Camera PiP Eye Toggle
+    // Lower-Left Camera PiP Eye & Front/Back Flip Toggle
     if (this.btnCameraEye) {
       this.btnCameraEye.addEventListener("click", () => this._toggleCameraPip());
+    }
+    if (this.btnCameraFlip) {
+      this.btnCameraFlip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._flipCameraFacing();
+      });
     }
 
     this.btnToggleKey.addEventListener("click", () => {
@@ -492,6 +542,7 @@ class MysticStandardWebApp {
      TIKTOK LIVE EVENT HANDLERS
      ========================================================= */
   _handleMemberJoin({ username, avatarUrl, avatarUrls }) {
+    this._markLiveActivity();
     const result = this.domain.recordViewerJoin({ username, avatarUrl, avatarUrls });
     if (!result) return;
 
@@ -508,15 +559,22 @@ class MysticStandardWebApp {
     this.domain.recordLike({ username, avatarUrl, avatarUrls, likeCount, totalLikeCount });
     this._updateEngagementCountersUI();
     this._renderRanking();
+
+    // Taps shoot lasers when the idle arcade mini-game is on screen!
+    if (this.arcadeGame.active) {
+      this.arcadeGame.fireFromTap(likeCount);
+    }
   }
 
   _handleComment({ username, avatarUrl, avatarUrls }) {
+    this._markLiveActivity();
     this.domain.recordComment({ username, avatarUrl, avatarUrls });
     this._updateEngagementCountersUI();
     this._renderRanking();
   }
 
   _handleGift({ username, avatarUrl, avatarUrls, coins, giftName, giftIconUrl, repeatCount }) {
+    this._markLiveActivity();
     const result = this.domain.recordGift({
       username,
       avatarUrl,
@@ -1420,9 +1478,23 @@ class MysticStandardWebApp {
         }
 
         if (this.activeDraw) {
+          this.lastLiveActivityMs = now;
+          if (this.arcadeGame.active) this.arcadeGame.hide();
           this._updateActiveDrawing(dtMs, now);
         } else {
           this._tryStartNextJob(now);
+
+          // Show Retro Arcade Mini-Game after 30s of inactivity with nothing queued or drawing
+          const q = this.domain.getQueueCounts();
+          const isIdle = !this.activeDraw && !this.isBusyStartingJob && q.gifts === 0 && q.viewers === 0;
+          if (isIdle && now - this.lastLiveActivityMs >= this.arcadeIdleDelayMs) {
+            if (!this.arcadeGame.active) {
+              this.arcadeGame.show();
+            }
+            this.arcadeGame.update(dtMs);
+          } else if (this.arcadeGame.active) {
+            this.arcadeGame.hide();
+          }
         }
       }
 

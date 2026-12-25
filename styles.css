@@ -789,6 +789,22 @@ body {
   z-index: 2;
 }
 
+.arcade-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 8;
+  cursor: pointer;
+  animation: arcadeFadeIn 0.32s ease-out;
+}
+
+@keyframes arcadeFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 /* Standard Mode Queue Counters Badge (Upper-Left of Paper) */
 .queue-badge {
   position: absolute;
@@ -1267,6 +1283,32 @@ body {
   object-fit: cover;
   display: block;
   transform: scaleX(-1);
+}
+
+.camera-pip-video.back-cam {
+  transform: none;
+}
+
+.camera-flip-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(5, 7, 18, 0.58);
+  color: rgba(248, 250, 252, 0.9);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 4;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.camera-flip-btn:active {
+  transform: scale(0.9);
 }
 
 .camera-pip-error {
