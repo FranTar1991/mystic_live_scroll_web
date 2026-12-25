@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=11";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=11";
-import { EulerTikTokClient } from "./eulerClient.js?v=11";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=11";
-import { AudioController } from "./audio.js?v=11";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=11";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=12";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=12";
+import { EulerTikTokClient } from "./eulerClient.js?v=12";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=12";
+import { AudioController } from "./audio.js?v=12";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=12";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -874,7 +874,7 @@ class MysticStandardWebApp {
       this.audio.startDrawingLoop("sketch");
       const p = Math.min(1, draw.phaseElapsedMs / Math.max(120, draw.ringDurationMs));
       const angle = -Math.PI * 0.5 + Math.PI * 2 * p;
-      const radius = 0.45;
+      const radius = 0.425;
       draw.frameProgress = p;
       tipX = box.x + (0.5 + Math.cos(angle) * radius) * box.w;
       tipY = box.y + (0.5 + Math.sin(angle) * radius) * box.h;
@@ -1034,14 +1034,14 @@ class MysticStandardWebApp {
   ) {
     ctx.save();
 
-    // 1. Subtle Gaussian soft border glow (matching PaperStageView.swift — rounded-square)
+    // 1. Generous rounded-square outer frame (larger than the inner glowing circle)
     ctx.save();
     const glowHex = isRank4to10 ? "#d946ef" : (isGift ? job.tier.ringGlow : null);
-    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.36) : "rgba(120, 100, 75, 0.22)";
-    ctx.lineWidth = isGift ? 6 : 3;
+    ctx.strokeStyle = glowHex ? hexToRgba(glowHex, 0.38) : "rgba(120, 100, 75, 0.24)";
+    ctx.lineWidth = isGift ? 5 : 3;
     ctx.shadowColor = glowHex || "rgba(120, 100, 75, 0.24)";
     ctx.shadowBlur = isGift ? 10 : 5;
-    roundRectPath(ctx, box.x + box.w * 0.07, box.y + box.h * 0.07, box.w * 0.86, box.h * 0.86, box.w * 0.14);
+    roundRectPath(ctx, box.x + box.w * 0.02, box.y + box.h * 0.02, box.w * 0.96, box.h * 0.96, box.w * 0.14);
     ctx.stroke();
     ctx.restore();
 
@@ -1051,11 +1051,11 @@ class MysticStandardWebApp {
     ctx.drawImage(sourceCanvas, box.x, box.y, box.w, box.h);
     ctx.restore();
 
-    // 3. Clockwise glowing circle frame for Estrella, Super VIP, Leyenda & Top #1-#3
+    // 3. Clockwise glowing circle frame neatly nested INSIDE the rounded square
     if (isGift && job.tier.key !== "small" && frameProgress > 0) {
       const cx = box.x + box.w * 0.5;
       const cy = box.y + box.h * 0.5;
-      const rad = Math.min(box.w, box.h) * 0.455;
+      const rad = Math.min(box.w, box.h) * 0.425;
       const startAngle = -Math.PI * 0.5;
       const endAngle = startAngle + Math.PI * 2 * Math.min(1, frameProgress);
 

@@ -632,28 +632,37 @@ body {
   color: var(--text-muted);
 }
 
-/* Live Likes & Comments Counter Footer */
-.ranking-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
+/* Live Likes & Comments Counters below RANKING label */
+.ranking-stats-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 4px;
-  padding: 5px 5px;
-  border-top: 1px solid rgba(34, 229, 255, 0.26);
-  background: rgba(5, 7, 18, 0.82);
 }
 
 .stat-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
-  font-size: 10px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(5, 7, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 9.5px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 
-.stat-likes { color: #fda4af; }
-.stat-comments { color: #a5f3fc; }
+.stat-likes {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.stat-comments {
+  color: #a5f3fc;
+  border-color: rgba(34, 211, 238, 0.35);
+}
 
 /* Right Paper Column */
 .paper-column {

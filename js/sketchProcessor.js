@@ -197,7 +197,7 @@ function applyFeatheredEdgeMask(ctx, size) {
   maskCanvas.height = size;
   const mCtx = maskCanvas.getContext("2d");
 
-  const inset = size * 0.07;
+  const inset = size * 0.03;
   const innerSize = size - inset * 2;
   const cornerR = size * 0.14;
 
