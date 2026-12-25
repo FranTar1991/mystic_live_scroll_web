@@ -1,10 +1,10 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=24";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=24";
-import { EulerTikTokClient } from "./eulerClient.js?v=24";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=24";
-import { AudioController } from "./audio.js?v=24";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=24";
-import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=24";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=25";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=25";
+import { EulerTikTokClient } from "./eulerClient.js?v=25";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=25";
+import { AudioController } from "./audio.js?v=25";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=25";
+import { FakePortraitPlaceholderScheduler, loadFakePortraitsEnabled, saveFakePortraitsEnabled } from "./fakePortraits.js?v=25";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -385,20 +385,16 @@ class MysticStandardWebApp {
       this._updateTimerUI();
     });
 
-    // Bottom Bar Connect / Disconnect Toggle
+    // Bottom Bar Connect / Disconnect Toggle:
+    // Always open the profile picker drawer first when disconnected so the user chooses which profile to connect to
     this.btnConnectToggle.addEventListener("click", () => {
       this.audio.unlock();
       if (this.client.isActive) {
         this.client.disconnect();
         return;
       }
-      const user = normalizeUsername(this.inputUsername.value);
-      const key = this.inputApiKey.value.trim();
-      if (user && key) {
-        this._submitConnect(user, key);
-      } else {
-        this._openDrawer();
-      }
+      this._clearConnectionMessage();
+      this._openDrawer();
     });
 
     this.btnOpenConfig.addEventListener("click", () => {
