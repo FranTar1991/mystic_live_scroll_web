@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=16";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=16";
-import { EulerTikTokClient } from "./eulerClient.js?v=16";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=16";
-import { AudioController } from "./audio.js?v=16";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=16";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=17";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=17";
+import { EulerTikTokClient } from "./eulerClient.js?v=17";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=17";
+import { AudioController } from "./audio.js?v=17";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=17";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
@@ -57,6 +57,8 @@ class MysticStandardWebApp {
     this.connectBtnLabelEl = document.getElementById("connect-btn-label");
     this.barStatusDotEl = document.getElementById("bar-status-dot");
     this.btnOpenConfig = document.getElementById("btn-open-config");
+    this.btnFullscreen = document.getElementById("btn-fullscreen");
+    this.wakeLock = null;
 
     this.connectDrawerEl = document.getElementById("connect-drawer");
     this.drawerStatusDotEl = document.getElementById("drawer-status-dot");
@@ -112,6 +114,7 @@ class MysticStandardWebApp {
     this.lastFrameTime = performance.now();
 
     this._initCredentialsUI();
+    this._initFullscreenAndPwa();
     this._bindEvents();
     this._resizeCanvas();
     this._updateQueueUI();
@@ -131,6 +134,74 @@ class MysticStandardWebApp {
 
     if (!state.lastUsername || !state.lastApiKey) {
       this._openDrawer();
+    }
+  }
+
+  _initFullscreenAndPwa() {
+    // Register pass-through Service Worker so Android Chrome & iOS treat this as a native fullscreen PWA
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
+
+    const isStandalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.navigator.standalone === true;
+
+    const canRequestFullscreen = Boolean(
+      document.documentElement.requestFullscreen ||
+      document.documentElement.webkitRequestFullscreen
+    );
+
+    // Show the 1-tap fullscreen button on browsers that support Fullscreen API when not already standalone
+    if (this.btnFullscreen && canRequestFullscreen && !isStandalone) {
+      this.btnFullscreen.classList.remove("hidden");
+      this.btnFullscreen.addEventListener("click", () => this._toggleFullscreen());
+      document.addEventListener("fullscreenchange", () => this._syncFullscreenBtn());
+      document.addEventListener("webkitfullscreenchange", () => this._syncFullscreenBtn());
+    }
+
+    // Re-acquire screen wake lock if returning to tab while live
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && this.connectionStatus === "connected") {
+        this._requestWakeLock();
+      }
+    });
+  }
+
+  _toggleFullscreen() {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    } else {
+      const root = document.documentElement;
+      (root.requestFullscreen || root.webkitRequestFullscreen)?.call(root)?.catch?.(() => {});
+    }
+  }
+
+  _syncFullscreenBtn() {
+    if (!this.btnFullscreen) return;
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    this.btnFullscreen.textContent = isFs ? "✕" : "⛶";
+    window.setTimeout(() => this._resizeCanvas(), 120);
+  }
+
+  async _requestWakeLock() {
+    if (!("wakeLock" in navigator) || this.wakeLock) return;
+    try {
+      this.wakeLock = await navigator.wakeLock.request("screen");
+      this.wakeLock.addEventListener("release", () => {
+        this.wakeLock = null;
+      });
+    } catch {
+      // Ignore if unsupported or battery saver blocks wake lock
+    }
+  }
+
+  _releaseWakeLock() {
+    if (this.wakeLock) {
+      this.wakeLock.release().catch(() => {});
+      this.wakeLock = null;
     }
   }
 
@@ -316,6 +387,7 @@ class MysticStandardWebApp {
       this.btnDrawerConnect.classList.add("disconnect");
       this._showConnectionMessage(message, true);
       this.canvasIdleTextEl.textContent = "Esperando espectadores y regalos del LIVE…";
+      this._requestWakeLock();
       window.setTimeout(() => this._closeDrawer(), 450);
     } else if (status === "connecting") {
       this.btnConnectToggle.classList.remove("is-connected");
@@ -336,6 +408,7 @@ class MysticStandardWebApp {
       this.btnDrawerConnect.textContent = "Conectar a TikTok";
       this.btnDrawerConnect.classList.remove("disconnect");
       this.canvasIdleTextEl.textContent = "Conecta TikTok para comenzar a dibujar";
+      this._releaseWakeLock();
       if (message && message !== "Desconectado") {
         this._showConnectionMessage(message, true);
       }
