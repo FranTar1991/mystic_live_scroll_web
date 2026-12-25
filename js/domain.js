@@ -35,9 +35,9 @@ export const GIFT_TIERS = {
   },
   medium: {
     key: "medium",
-    label: "Estrella",
+    label: "VIP",
     priority: 2,
-    minCoins: 11,
+    minCoins: 21,
     color: "#ff1e56",
     frameStroke: "#e11d48",
     ringGlow: "#ff1e56",
@@ -49,7 +49,7 @@ export const GIFT_TIERS = {
     key: "big",
     label: "Super VIP",
     priority: 3,
-    minCoins: 31,
+    minCoins: 41,
     color: "#d946ef",
     frameStroke: "#9333ea",
     ringGlow: "#d946ef",
@@ -145,8 +145,8 @@ export class GiftPortraitCooldownTracker {
 export function classifyGiftCoins(coins) {
   const value = Math.max(0, Number(coins) || 0);
   if (value >= 100) return GIFT_TIERS.superBig;
-  if (value >= 31) return GIFT_TIERS.big;
-  if (value >= 11) return GIFT_TIERS.medium;
+  if (value >= 41) return GIFT_TIERS.big;
+  if (value >= 21) return GIFT_TIERS.medium;
   if (value >= 1) return GIFT_TIERS.small;
   return GIFT_TIERS.viewer;
 }

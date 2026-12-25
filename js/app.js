@@ -1,9 +1,9 @@
-import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=15";
-import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=15";
-import { EulerTikTokClient } from "./eulerClient.js?v=15";
-import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=15";
-import { AudioController } from "./audio.js?v=15";
-import { getGiftSvgDataUri } from "./giftArtwork.js?v=15";
+import { loadCredentialsState, saveCredentials, removeSavedProfile, normalizeUsername } from "./storage.js?v=16";
+import { StandardScrollDomain, StandardViewerSheetPlanner, GIFT_TIERS, MAX_RANKING_ENTRIES } from "./domain.js?v=16";
+import { EulerTikTokClient } from "./eulerClient.js?v=16";
+import { preparePortraitSketch, sampleAnchorPath } from "./sketchProcessor.js?v=16";
+import { AudioController } from "./audio.js?v=16";
+import { getGiftSvgDataUri } from "./giftArtwork.js?v=16";
 
 // Calibrated pencil tip coordinates inside assets/artist-hand.png (540x360 natural ratio)
 const HAND_TIP_NORM_X = 27 / 540;
