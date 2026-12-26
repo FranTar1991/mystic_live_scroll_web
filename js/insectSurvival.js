@@ -8,10 +8,10 @@
  * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
  */
 
-import { formatPoints } from "./domain.js?v=37";
+import { formatPoints } from "./domain.js?v=38";
 
-const WORLD_W = 1200;
-const WORLD_H = 1800;
+const WORLD_W = 680;
+const WORLD_H = 1020;
 const MAX_LIVE_INSECTS = 100;
 const SPECIES_LIST = ["cockroach", "ant", "beetle", "spider", "earwig"];
 const WORLD_BACKGROUNDS = [
@@ -87,12 +87,14 @@ export class InsectSurvivalGame {
     this.height = 500;
     this.nextScurrySoundAtMs = 0;
 
-    // Camera viewport & zoom inside the larger 1200x1800 virtual world
-    this.zoom = 1.0;
-    this.minZoom = 0.55;
-    this.maxZoom = 1.85;
-    this.camX = (WORLD_W - 280) * 0.5;
-    this.camY = (WORLD_H - 500) * 0.5;
+    // Camera viewport & zoom inside the virtual world (defaults to showing the entire arena!)
+    this.fitZoom = 0.5;
+    this.zoom = 0.5;
+    this.minZoom = 0.35;
+    this.maxZoom = 2.2;
+    this.userAdjustedZoom = false;
+    this.camX = 0;
+    this.camY = 0;
     this.lastUserPanMs = 0;
 
     // Entities & transient effects
@@ -163,6 +165,7 @@ export class InsectSurvivalGame {
      ========================================================= */
   activate() {
     this.active = true;
+    this.userAdjustedZoom = false;
     this.pickRandomWorld(true);
     this.resize();
     this.syncAllFromDomain();
@@ -179,8 +182,11 @@ export class InsectSurvivalGame {
   /**
    * Adjusts zoom level smoothly around the viewport center (or a custom screen anchor point).
    */
-  setZoom(nextZoom, anchorSx = this.width * 0.5, anchorSy = this.height * 0.5) {
+  setZoom(nextZoom, anchorSx = this.width * 0.5, anchorSy = this.height * 0.5, isUserAction = true) {
     const clamped = Math.max(this.minZoom, Math.min(this.maxZoom, nextZoom));
+    if (isUserAction) {
+      this.userAdjustedZoom = true;
+    }
     if (Math.abs(clamped - this.zoom) < 0.001) return;
 
     const worldAnchorX = this.camX + anchorSx / this.zoom;
@@ -193,7 +199,7 @@ export class InsectSurvivalGame {
   }
 
   zoomBy(factor) {
-    this.setZoom(this.zoom * factor);
+    this.setZoom(this.zoom * factor, this.width * 0.5, this.height * 0.5, true);
   }
 
   resize() {
@@ -212,6 +218,13 @@ export class InsectSurvivalGame {
     }
     this.width = rect.width;
     this.height = rect.height;
+
+    // Fit-all zoom shows the entire arena so every player is visible immediately
+    this.fitZoom = Math.min(this.width / WORLD_W, this.height / WORLD_H);
+    this.minZoom = Math.min(0.55, this.fitZoom);
+    if (!this.userAdjustedZoom || this.zoom < this.minZoom) {
+      this.zoom = this.fitZoom;
+    }
     this._clampCamera();
   }
 
@@ -264,22 +277,33 @@ export class InsectSurvivalGame {
 
     const hash = hashString(entry.key);
     const species = SPECIES_LIST[hash % SPECIES_LIST.length];
-    const baseSize = 18 + (hash % 9); // 18..26px body radius
+    const baseSize = 22 + (hash % 7); // 22..28px body radius (clearly visible even at full-world zoom!)
 
-    // Spawn near the visible viewport or slightly outside it so insects crawl in organically
-    let x;
-    let y;
-    if (spawnNearViewport && this.width > 0 && this.height > 0) {
-      const pad = 90;
-      const minX = Math.max(40, this.camX - pad);
-      const maxX = Math.min(WORLD_W - 40, this.camX + this.width + pad);
-      const minY = Math.max(40, this.camY - pad);
-      const maxY = Math.min(WORLD_H - 40, this.camY + this.height + pad);
-      x = minX + Math.random() * Math.max(10, maxX - minX);
-      y = minY + Math.random() * Math.max(10, maxY - minY);
-    } else {
-      x = 60 + Math.random() * (WORLD_W - 120);
-      y = 60 + Math.random() * (WORLD_H - 120);
+    // Pick a non-overlapping spawn spot inside the arena
+    const edgePad = 42;
+    const minX = edgePad;
+    const maxX = WORLD_W - edgePad;
+    const minY = edgePad;
+    const maxY = WORLD_H - edgePad;
+    let x = minX + Math.random() * Math.max(10, maxX - minX);
+    let y = minY + Math.random() * Math.max(10, maxY - minY);
+
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const cx = minX + Math.random() * Math.max(10, maxX - minX);
+      const cy = minY + Math.random() * Math.max(10, maxY - minY);
+      let overlaps = false;
+      for (const other of this.insects.values()) {
+        const minSep = (baseSize + other.baseSize) * 1.25;
+        const dx = cx - other.x;
+        const dy = cy - other.y;
+        if (dx * dx + dy * dy < minSep * minSep) {
+          overlaps = true;
+          break;
+        }
+      }
+      x = cx;
+      y = cy;
+      if (!overlaps) break;
     }
 
     this.insects.set(entry.key, {
@@ -703,8 +727,11 @@ export class InsectSurvivalGame {
       insect.legPhase += (moveSpeed * 0.16 + 2.0) * dt;
     }
 
-    // Predation pass: Big insects eat smaller unprotected insects (only after 20s spawn protection!)
+    // Predation pass: Big insects eat smaller insects before physical separation
     this._processPredation(now);
+
+    // Physical collision & natural insect avoidance so bugs NEVER walk on top of each other
+    this._resolveInsectCollisions();
 
     // Keep camera locked smoothly onto a tapped user's insect while focus highlight is active
     if (this.focusedUserKey && now < this.focusUntilMs) {
@@ -785,10 +812,16 @@ export class InsectSurvivalGame {
   _clampCamera() {
     const viewW = this.width / this.zoom;
     const viewH = this.height / this.zoom;
-    const maxX = Math.max(0, WORLD_W - viewW);
-    const maxY = Math.max(0, WORLD_H - viewH);
-    this.camX = Math.max(0, Math.min(maxX, this.camX));
-    this.camY = Math.max(0, Math.min(maxY, this.camY));
+    if (viewW >= WORLD_W) {
+      this.camX = -(viewW - WORLD_W) * 0.5;
+    } else {
+      this.camX = Math.max(0, Math.min(WORLD_W - viewW, this.camX));
+    }
+    if (viewH >= WORLD_H) {
+      this.camY = -(viewH - WORLD_H) * 0.5;
+    } else {
+      this.camY = Math.max(0, Math.min(WORLD_H - viewH, this.camY));
+    }
   }
 
   /* =========================================================
@@ -805,7 +838,11 @@ export class InsectSurvivalGame {
       return;
     }
 
-    // 1. Render garbage-alley world background & world-space entities with zoom
+    // Clear full viewport (keeps any slight letterbox margin crisp when zoomed out to full world)
+    ctx.fillStyle = "#0a0806";
+    ctx.fillRect(0, 0, w, h);
+
+    // 1. Render active world background & world-space entities with zoom
     ctx.save();
     ctx.scale(this.zoom, this.zoom);
     ctx.translate(-this.camX, -this.camY);
@@ -988,7 +1025,7 @@ export class InsectSurvivalGame {
         const dx = prey.x - pred.x;
         const dy = prey.y - pred.y;
         const dSq = dx * dx + dy * dy;
-        const eatDist = (predSize + preySize) * 0.72;
+        const eatDist = (predSize + preySize) * 1.05;
 
         if (dSq <= eatDist * eatDist) {
           const res = this.domain.consumeInsect(pred.userKey, prey.userKey);
@@ -1019,6 +1056,66 @@ export class InsectSurvivalGame {
 
     if (rankingChanged) {
       this.onPointsChanged();
+    }
+  }
+
+  /**
+   * Keeps all living insects physically separated so they never overlap or stack on top of each other,
+   * and gently deflects their crawl direction around bumps like real insects.
+   */
+  _resolveInsectCollisions() {
+    const list = Array.from(this.insects.values());
+    const n = list.length;
+    if (n < 2) return;
+
+    const sizes = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const entry = this.domain.participants.get(list[i].userKey);
+      sizes[i] = computeEffectiveSize(list[i].baseSize, entry ? entry.totalPoints : 1);
+    }
+
+    const edgePad = 36;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        const a = list[i];
+        const sizeA = sizes[i];
+        for (let j = i + 1; j < n; j++) {
+          const b = list[j];
+          const sizeB = sizes[j];
+          const minDist = (sizeA + sizeB) * 1.15;
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dSq = dx * dx + dy * dy;
+
+          if (dSq >= minDist * minDist) continue;
+
+          let dist = Math.sqrt(dSq);
+          let nx;
+          let ny;
+          if (dist < 0.01) {
+            const ang = ((i * 73 + j * 37) % 360) * (Math.PI / 180);
+            nx = Math.cos(ang);
+            ny = Math.sin(ang);
+            dist = 0.01;
+          } else {
+            nx = dx / dist;
+            ny = dy / dist;
+          }
+
+          const overlap = (minDist - dist) * 0.52;
+          a.x = Math.max(edgePad, Math.min(WORLD_W - edgePad, a.x - nx * overlap));
+          a.y = Math.max(edgePad, Math.min(WORLD_H - edgePad, a.y - ny * overlap));
+          b.x = Math.max(edgePad, Math.min(WORLD_W - edgePad, b.x + nx * overlap));
+          b.y = Math.max(edgePad, Math.min(WORLD_H - edgePad, b.y + ny * overlap));
+
+          // Natural insect bump reflex: veer around each other instead of pushing head-on
+          if (pass === 0) {
+            const sepAngle = Math.atan2(ny, nx);
+            a.targetAngle = sepAngle + Math.PI + (Math.random() - 0.5) * 0.65;
+            b.targetAngle = sepAngle + (Math.random() - 0.5) * 0.65;
+          }
+        }
+      }
     }
   }
 
@@ -1720,9 +1817,9 @@ function computeEffectiveSize(baseSize, points) {
 
 function computeSpeedFromPoints(points) {
   const pts = Math.max(1, Number(points) || 1);
-  // Smooth curve: 1pt -> ~48 px/s, 25pt -> ~98 px/s, 100pt -> ~168 px/s, capped at 230 px/s so always catchable
-  const speed = 44 + Math.sqrt(pts) * 12.5;
-  return Math.max(44, Math.min(230, speed));
+  // Smooth curve scaled for 680x1020 arena: 1pt -> ~42 px/s, 25pt -> ~84 px/s, 100pt -> ~134 px/s, capped at 180 px/s
+  const speed = 34 + Math.sqrt(pts) * 10.0;
+  return Math.max(34, Math.min(180, speed));
 }
 
 function normalizeAngle(a) {
