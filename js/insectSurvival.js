@@ -8,7 +8,7 @@
  * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
  */
 
-import { formatPoints } from "./domain.js?v=36";
+import { formatPoints } from "./domain.js?v=37";
 
 const WORLD_W = 1200;
 const WORLD_H = 1800;
@@ -468,27 +468,13 @@ export class InsectSurvivalGame {
       if (!entry || entry.eliminated || entry.totalPoints <= 0) continue;
 
       const s = computeEffectiveSize(insect.baseSize, entry.totalPoints);
-      const bodyHitR = s * 1.22 + 16 / this.zoom;
+      const hitR = s * 1.25 + 16 / this.zoom;
       const dx = wx - insect.x;
       const dy = wy - insect.y;
-      const bodyDistSq = dx * dx + dy * dy;
-
-      // Also allow tapping directly on the insect's profile picture badge
-      const avR = Math.max(14, Math.min(18, s * 0.72));
-      const avY = insect.y - s - avR * 0.48;
-      const adx = wx - insect.x;
-      const ady = wy - avY;
-      const avHitR = avR + 10 / this.zoom;
-      const avDistSq = adx * adx + ady * ady;
-
-      const hitBody = bodyDistSq <= bodyHitR * bodyHitR;
-      const hitAvatar = avDistSq <= avHitR * avHitR;
-      if (hitBody || hitAvatar) {
-        const effDistSq = Math.min(bodyDistSq, avDistSq);
-        if (effDistSq < bestDistSq) {
-          bestDistSq = effDistSq;
-          bestInsect = insect;
-        }
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= hitR * hitR && dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestInsect = insect;
       }
     }
 
@@ -496,20 +482,6 @@ export class InsectSurvivalGame {
       // Near-miss tap startles nearby insects so they scatter realistically!
       this._startleNearbyInsects(wx, wy, 125);
       return false;
-    }
-
-    // 20-second spawn protection aura also shields the insect from the exterminator!
-    const protectedElapsedMs = performance.now() - (bestInsect.spawnedAtMs || 0);
-    if (protectedElapsedMs < 20000) {
-      const remSec = Math.max(1, Math.ceil((20000 - protectedElapsedMs) / 1000));
-      this.damagePops.push({
-        x: bestInsect.x,
-        y: bestInsect.y - bestInsect.baseSize - 12,
-        text: `🛡️ ${remSec}s`,
-        color: "#67e8f9",
-        life: 0.7
-      });
-      return true;
     }
 
     const result = this.domain.applyInsectHit(bestInsect.userKey);
@@ -913,9 +885,8 @@ export class InsectSurvivalGame {
       const tierKey = entry.highestTier || "viewer";
       const skin = TIER_SKINS[tierKey] || TIER_SKINS.viewer;
       const avatarImg = this.avatarCache.get(insect.userKey) || null;
-      const isProtected = nowMs - (insect.spawnedAtMs || 0) < 20000;
       const isFocused = this.focusedUserKey === insect.userKey && nowMs < this.focusUntilMs;
-      this._drawInsect(ctx, insect, entry, skin, avatarImg, isProtected, isFocused, nowMs);
+      this._drawInsect(ctx, insect, entry, skin, avatarImg, isFocused, nowMs);
     }
 
     // 2c. Short flying debris & ichor droplets
@@ -978,7 +949,7 @@ export class InsectSurvivalGame {
       ctx.fillText("🪳 Esperando insectos en el LIVE…", w * 0.5, h * 0.48);
       ctx.font = "600 10px Outfit, sans-serif";
       ctx.fillStyle = "rgba(226, 232, 240, 0.55)";
-      ctx.fillText("Toca los insectos (-10 pts) · Arrastra para explorar", w * 0.5, h * 0.53);
+      ctx.fillText("Toca los insectos para aplastarlos · Arrastra para explorar", w * 0.5, h * 0.53);
       ctx.restore();
     }
   }
@@ -1002,8 +973,8 @@ export class InsectSurvivalGame {
         const prey = list[j];
         if (!this.insects.has(prey.userKey)) continue;
 
-        // 20-second spawn protection aura: small insects CANNOT be eaten during their first 20s!
-        if (now - (prey.spawnedAtMs || 0) < 20000) continue;
+        // Brief 2s silent spawn grace so a freshly spawned bug isn't instantly eaten on frame 1
+        if (now - (prey.spawnedAtMs || 0) < 2000) continue;
 
         const preyEntry = this.domain.participants.get(prey.userKey);
         if (!preyEntry || preyEntry.eliminated || preyEntry.totalPoints <= 0) continue;
@@ -1051,102 +1022,112 @@ export class InsectSurvivalGame {
     }
   }
 
-  _drawInsect(ctx, insect, entry, skin, avatarImg, isProtected = false, isFocused = false, nowMs = 0) {
-    const s = computeEffectiveSize(insect.baseSize, entry.totalPoints);
+  _drawInsect(ctx, insect, entry, skin, avatarImg, isFocused = false, nowMs = 0) {
+    const bodyR = computeEffectiveSize(insect.baseSize, entry.totalPoints);
+    const isLegend = entry.highestTier === "superBig";
     ctx.save();
     ctx.translate(insect.x, insect.y);
-
-    // Subtle, noticeable 20-second spawn protection aura (thin pulsing cyan ring — not too big!)
-    if (isProtected) {
-      const pulse = 0.55 + 0.30 * Math.sin(nowMs * 0.008);
-      const auraR = s * 1.22;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(103, 232, 249, ${(0.08 * pulse).toFixed(3)})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(103, 232, 249, ${(0.62 * pulse).toFixed(3)})`;
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([5, 4]);
-      ctx.stroke();
-      ctx.restore();
-    }
 
     // Target locator ring when the user tapped this person's name in the Ranking
     if (isFocused) {
       const ringPulse = 1.0 + 0.14 * Math.sin(nowMs * 0.015);
       ctx.save();
       ctx.beginPath();
-      ctx.arc(0, 0, s * 1.65 * ringPulse, 0, Math.PI * 2);
+      ctx.arc(0, 0, bodyR * 1.75 * ringPulse, 0, Math.PI * 2);
       ctx.strokeStyle = "#fde047";
       ctx.lineWidth = 2.4;
       ctx.stroke();
       ctx.restore();
     }
 
-    // High-contrast ground shadow + subtle luminous rim halo so insects pop cleanly off the garbage floor
-    ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+    // High-contrast ground shadow underneath the profile-picture bug
+    ctx.fillStyle = "rgba(0, 0, 0, 0.52)";
     ctx.beginPath();
-    ctx.ellipse(3, 5, s * 1.0, s * 0.68, insect.angle, 0, Math.PI * 2);
+    ctx.ellipse(3, 5, bodyR * 1.12, bodyR * 0.92, insect.angle, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotated insect body & animated legs
+    // 1. Protruding insect legs, head, antennae & horns rotated toward movement direction
     ctx.save();
     ctx.rotate(insect.angle);
-    drawInsectBody(ctx, insect.species, s, skin, insect.legPhase, insect.hitFlash, entry.highestTier === "superBig");
+    drawInsectAppendages(ctx, insect.species, bodyR, skin, insect.legPhase, insect.hitFlash);
     ctx.restore();
 
-    // Upright clearly-visible Profile Picture badge (slightly bigger) + live points pill above insect
-    const avR = Math.max(14, Math.min(18, s * 0.72));
-    const avY = -s - avR * 0.48;
-
+    // 2. Upright Profile Picture AS the Insect Body (always recognizable!)
+    const wobble = Math.sin(insect.legPhase * 0.5) * 0.04;
     ctx.save();
-    // Avatar circular clip
+    ctx.rotate(wobble);
+
     ctx.beginPath();
-    ctx.arc(0, avY, avR, 0, Math.PI * 2);
+    ctx.arc(0, 0, bodyR, 0, Math.PI * 2);
     ctx.fillStyle = "#111827";
     ctx.fill();
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(0, avY, avR - 1.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, bodyR - 1.8, 0, Math.PI * 2);
     ctx.clip();
     if (avatarImg && avatarImg.naturalWidth > 0) {
-      ctx.drawImage(avatarImg, -(avR - 1.5), avY - (avR - 1.5), (avR - 1.5) * 2, (avR - 1.5) * 2);
+      ctx.drawImage(avatarImg, -(bodyR - 1.8), -(bodyR - 1.8), (bodyR - 1.8) * 2, (bodyR - 1.8) * 2);
     } else {
       ctx.fillStyle = skin.bodyPrimary;
-      ctx.fillRect(-avR, avY - avR, avR * 2, avR * 2);
+      ctx.fillRect(-bodyR, -bodyR, bodyR * 2, bodyR * 2);
       ctx.fillStyle = "#ffffff";
-      ctx.font = `800 ${Math.round(avR)}px Outfit, sans-serif`;
+      ctx.font = `900 ${Math.round(bodyR * 0.95)}px Outfit, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(entry.username.slice(0, 1).toUpperCase(), 0, avY + 0.5);
+      ctx.fillText(entry.username.slice(0, 1).toUpperCase(), 0, 1);
+    }
+
+    // Hit flash tint over body when smacked
+    if (insect.hitFlash > 0.1) {
+      ctx.fillStyle = `rgba(239, 68, 68, ${(insect.hitFlash * 0.48).toFixed(2)})`;
+      ctx.fillRect(-bodyR, -bodyR, bodyR * 2, bodyR * 2);
+    }
+
+    // Subtle glossy chitin carapace sheen on top-left of profile picture
+    ctx.fillStyle = "rgba(255, 255, 255, 0.20)";
+    ctx.beginPath();
+    ctx.ellipse(-bodyR * 0.24, -bodyR * 0.34, bodyR * 0.42, bodyR * 0.16, -0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp outer dark rim + tier-colored carapace ring around the profile picture body
+    ctx.beginPath();
+    ctx.arc(0, 0, bodyR + 0.6, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, bodyR, 0, Math.PI * 2);
+    ctx.strokeStyle = insect.hitFlash > 0.2 ? "#ef4444" : skin.ringColor;
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    // Leyenda golden crown right on top of the profile picture body
+    if (isLegend) {
+      ctx.font = `${Math.max(12, Math.round(bodyR * 0.58))}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("👑", 0, -bodyR - 4);
     }
     ctx.restore();
 
-    // Tier-colored ring around avatar
-    ctx.beginPath();
-    ctx.arc(0, avY, avR, 0, Math.PI * 2);
-    ctx.strokeStyle = insect.hitFlash > 0.2 ? "#ef4444" : skin.ringColor;
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Live points (= health!) pill directly below avatar
+    // 3. Compact live points (= health!) pill tucked cleanly below the body
     const ptsLabel = `${formatPoints(entry.totalPoints)}`;
     ctx.font = "900 9px Outfit, sans-serif";
     const pw = Math.max(20, ctx.measureText(ptsLabel).width + 8);
-    const py = avY + avR - 2;
-    ctx.fillStyle = "rgba(5, 7, 18, 0.88)";
+    const py = bodyR + 2;
+    ctx.fillStyle = "rgba(5, 7, 18, 0.90)";
     roundRectPath(ctx, -pw * 0.5, py, pw, 12, 999);
     ctx.fill();
     ctx.strokeStyle = skin.ringColor;
-    ctx.lineWidth = 0.8;
+    ctx.lineWidth = 0.9;
     ctx.stroke();
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(ptsLabel, 0, py + 6.5);
-    ctx.restore();
 
     ctx.restore();
   }
@@ -1278,25 +1259,15 @@ export class InsectSurvivalGame {
       ctx.textBaseline = "middle";
       ctx.fillText(`${slot.medal} #${slot.idx + 1}`, cx, y + 14);
 
-      // Centered crisp Profile Picture
-      const avR = Math.max(18, Math.min(26, cardW * 0.25, ch * 0.16));
-      const avY = y + 26 + avR;
-      this._drawCircularAvatar(ctx, cx, avY, avR, item, skin, slot.border);
-
-      // Centered pinned insect specimen right below avatar
-      const insY = avY + avR + Math.max(20, ch * 0.16);
-      const insScale = Math.max(12, Math.min(18, cardW * 0.16, ch * 0.105));
+      // Centered Profile-Picture Insect Specimen (profile picture IS the body with legs, head, antennae & horns!)
+      const specR = Math.max(17, Math.min(24, cardW * 0.24, ch * 0.165));
+      const specY = y + ch * 0.44;
       ctx.save();
-      ctx.translate(cx, insY);
-      // Subtle specimen pin dot
-      ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
-      ctx.beginPath();
-      ctx.arc(0, 0, insScale * 1.15, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
-      ctx.fill();
-      ctx.rotate(-Math.PI * 0.42);
-      drawInsectBody(ctx, item.species, insScale, skin, 0, 0, item.highestTier === "superBig");
+      ctx.translate(cx, specY);
+      ctx.rotate(-Math.PI * 0.5);
+      drawInsectAppendages(ctx, item.species, specR, skin, 0, 0);
       ctx.restore();
+      this._drawCircularAvatar(ctx, cx, specY, specR, item, skin, slot.border);
 
       // Username (cleanly truncated to fit inside card width)
       ctx.fillStyle = "#f8fafc";
@@ -1348,15 +1319,19 @@ export class InsectSurvivalGame {
         ctx.textBaseline = "middle";
         ctx.fillText(`#${rankNum}`, padX + 18, cy);
 
-        // Column 2: Crisp circular profile picture
-        const avR = Math.max(12, Math.min(16, rowH * 0.37));
-        const avX = padX + 38 + avR;
+        // Column 2: Profile-Picture Insect Specimen (avatar body + protruding legs/head/horns)
+        const avR = Math.max(11, Math.min(14, rowH * 0.31));
+        const avX = padX + 42 + avR;
+        ctx.save();
+        ctx.translate(avX, cy);
+        ctx.rotate(-Math.PI * 0.22);
+        drawInsectAppendages(ctx, item.species, avR, skin, 0, 0);
+        ctx.restore();
         this._drawCircularAvatar(ctx, avX, cy, avR, item, skin, skin.ringColor);
 
-        // Column 3: Username + Points (strictly bounded between avatar and insect!)
-        const textLeft = avX + avR + 10;
-        const insectZoneW = 48;
-        const textMaxW = Math.max(40, padX + contentW - insectZoneW - textLeft - 6);
+        // Column 3: Username + Points
+        const textLeft = avX + avR + 14;
+        const textMaxW = Math.max(60, padX + contentW - textLeft - 12);
 
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
@@ -1367,15 +1342,6 @@ export class InsectSurvivalGame {
         ctx.fillStyle = "#fde68a";
         ctx.font = "800 10px Outfit, sans-serif";
         ctx.fillText(`${formatPoints(item.totalPoints)} pts`, textLeft, cy + 7.5);
-
-        // Column 4: Cleanly pinned insect specimen on far right
-        const insX = padX + contentW - 24;
-        const insScale = Math.max(10, Math.min(14, rowH * 0.30));
-        ctx.save();
-        ctx.translate(insX, cy);
-        ctx.rotate(-Math.PI * 0.35);
-        drawInsectBody(ctx, item.species, insScale, skin, 0, 0, item.highestTier === "superBig");
-        ctx.restore();
       }
     }
 
@@ -1521,191 +1487,228 @@ export class InsectSurvivalGame {
 }
 
 /* =========================================================
-   INSECT DRAWING PRIMITIVES (5 SPECIES + CATEGORY SKINS)
+   INSECT APPENDAGES (PROTRUDING LEGS, HEAD, HORNS, ANTENNAE)
+   Drawn around the circular Profile-Picture body (radius = r)
    ========================================================= */
-function drawInsectBody(ctx, species, s, skin, legPhase, hitFlash, isLegend) {
+function drawInsectAppendages(ctx, species, r, skin, legPhase, hitFlash) {
   const legColor = hitFlash > 0.25 ? "#fca5a5" : skin.legColor;
   const primary = hitFlash > 0.25 ? "#ef4444" : skin.bodyPrimary;
   const secondary = hitFlash > 0.25 ? "#991b1b" : skin.bodySecondary;
   const accent = hitFlash > 0.25 ? "#fecaca" : skin.accent;
+  const rim = skin.rimColor || "rgba(255, 255, 255, 0.55)";
 
-  // 1. Realistic 2-segment jointed scurrying legs (femur + tibia with tripod gait)
+  // 1. Protruding 2-segment jointed legs (patas) with dark outline + chitin highlight
   const legPairs = species === "spider" ? 4 : 3;
-  ctx.strokeStyle = legColor;
-  ctx.lineWidth = Math.max(1.5, s * 0.085);
+  const legWidth = Math.max(2.0, r * 0.115);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
   for (let i = 0; i < legPairs; i++) {
     const t = (i / (legPairs - 1)) - 0.5; // -0.5 .. 0.5 along body
-    const baseX = -t * s * 0.84;
-    const alt = (i % 2 === 0 ? 1 : -1);
-    const wiggle = Math.sin(legPhase + i * 2.2) * s * 0.22;
-    const kneeReach = species === "spider" ? s * 0.72 : s * 0.54;
-    const footReach = species === "spider" ? s * 1.24 : s * 0.92;
-    const sweepBack = -t * s * 0.45;
+    const baseX = -t * r * 0.92;
+    const alt = i % 2 === 0 ? 1 : -1;
+    const wiggle = Math.sin(legPhase + i * 2.2) * r * 0.24;
+    const kneeY = species === "spider" ? r * 1.30 : r * 1.18;
+    const footY = species === "spider" ? r * 1.76 : r * 1.50;
+    const sweepBack = -t * r * 0.65;
 
-    // Left jointed leg
-    ctx.beginPath();
-    ctx.moveTo(baseX, -s * 0.20);
-    ctx.lineTo(baseX + sweepBack * 0.4 + wiggle * 0.45 * alt, -kneeReach);
-    ctx.lineTo(baseX + sweepBack + wiggle * alt, -footReach);
-    ctx.stroke();
+    for (const side of [-1, 1]) {
+      const kX = baseX + sweepBack * 0.45 + wiggle * 0.45 * alt * side;
+      const kY = side * kneeY;
+      const fX = baseX + sweepBack + wiggle * alt * side;
+      const fY = side * footY;
 
-    // Right jointed leg (alternating tripod phase)
-    ctx.beginPath();
-    ctx.moveTo(baseX, s * 0.20);
-    ctx.lineTo(baseX + sweepBack * 0.4 - wiggle * 0.45 * alt, kneeReach);
-    ctx.lineTo(baseX + sweepBack - wiggle * alt, footReach);
-    ctx.stroke();
+      // Subtle bright rim outline so dark legs pop cleanly against dark soil/garbage
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+      ctx.lineWidth = legWidth + 1.4;
+      ctx.beginPath();
+      ctx.moveTo(baseX, side * r * 0.68);
+      ctx.lineTo(kX, kY);
+      ctx.lineTo(fX, fY);
+      ctx.stroke();
+
+      // Solid chitin leg
+      ctx.strokeStyle = legColor;
+      ctx.lineWidth = legWidth;
+      ctx.beginPath();
+      ctx.moveTo(baseX, side * r * 0.68);
+      ctx.lineTo(kX, kY);
+      ctx.lineTo(fX, fY);
+      ctx.stroke();
+    }
   }
 
-  // Subtle organic crawl wobble on body
-  const wobble = Math.sin(legPhase * 0.5) * 0.045;
-  ctx.save();
-  ctx.rotate(wobble);
+  const antTwitch = Math.sin(legPhase * 1.4) * 0.18;
 
-  // 2. Species-specific body silhouette with chitinous 3D specular highlight
-  if (species === "spider") {
+  // 2. Species-specific protruding Head (cabeza), Horns (cuernos), Pincers & Antennae (antenas)
+  if (species === "beetle") {
+    // Armored protruding beetle head
     ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.36, 0, s * 0.58, s * 0.50, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = secondary;
+    ctx.strokeStyle = rim;
     ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(r * 0.96, 0, r * 0.34, r * 0.40, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
 
-    // Abdomen markings
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.36, 0, s * 0.18, s * 0.12, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // Big curved stag-beetle horns (cuernos!) protruding forward
+    for (const side of [-1, 1]) {
+      ctx.strokeStyle = secondary;
+      ctx.lineWidth = Math.max(2.8, r * 0.15);
+      ctx.beginPath();
+      ctx.moveTo(r * 1.14, side * r * 0.22);
+      ctx.quadraticCurveTo(r * 1.58, side * r * 0.46, r * 1.78, side * r * 0.12);
+      ctx.stroke();
 
-    ctx.fillStyle = secondary;
-    ctx.beginPath();
-    ctx.arc(s * 0.32, 0, s * 0.30, 0, Math.PI * 2);
-    ctx.fill();
-    // Tiny spider eyes
-    ctx.fillStyle = "#fef08a";
-    ctx.fillRect(s * 0.54, -s * 0.10, 2, 2);
-    ctx.fillRect(s * 0.54, s * 0.06, 2, 2);
-  } else if (species === "ant") {
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.56, 0, s * 0.44, s * 0.33, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = secondary;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, s * 0.28, s * 0.20, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.arc(s * 0.46, 0, s * 0.27, 0, Math.PI * 2);
-    ctx.fill();
-    // Mandibles
-    ctx.strokeStyle = secondary;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(s * 0.66, -s * 0.10);
-    ctx.lineTo(s * 0.84, -s * 0.04);
-    ctx.moveTo(s * 0.66, s * 0.10);
-    ctx.lineTo(s * 0.84, s * 0.04);
-    ctx.stroke();
-  } else if (species === "beetle") {
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.1, 0, s * 0.80, s * 0.58, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = secondary;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.86, 0);
-    ctx.lineTo(s * 0.34, 0);
-    ctx.stroke();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = Math.max(1.2, r * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(r * 1.18, side * r * 0.22);
+      ctx.quadraticCurveTo(r * 1.56, side * r * 0.42, r * 1.74, side * r * 0.13);
+      ctx.stroke();
+    }
 
-    ctx.fillStyle = secondary;
-    ctx.beginPath();
-    ctx.ellipse(s * 0.52, 0, s * 0.27, s * 0.35, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (species === "earwig") {
-    ctx.strokeStyle = secondary;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(-s * 0.94, -s * 0.12, s * 0.24, -0.8, 1.4);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(-s * 0.94, s * 0.12, s * 0.24, -1.4, 0.8);
-    ctx.stroke();
-
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, s * 0.88, s * 0.31, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = accent;
-    ctx.fillRect(-s * 0.32, -s * 0.23, s * 0.12, s * 0.46);
-    ctx.fillRect(s * 0.08, -s * 0.23, s * 0.12, s * 0.46);
-  } else {
-    // Cockroach: glossy segmented carapace + pronotum shield
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.12, 0, s * 0.88, s * 0.48, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = secondary;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    ctx.fillStyle = secondary;
-    ctx.beginPath();
-    ctx.ellipse(s * 0.48, 0, s * 0.33, s * 0.37, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // Short beetle antennae
     ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(r * 1.12, -r * 0.26);
+    ctx.lineTo(r * 1.44, -r * (0.56 + antTwitch));
+    ctx.moveTo(r * 1.12, r * 0.26);
+    ctx.lineTo(r * 1.44, r * (0.56 - antTwitch));
+    ctx.stroke();
+  } else if (species === "spider") {
+    // Arachnid head / cephalothorax protruding in front
+    ctx.fillStyle = secondary;
+    ctx.strokeStyle = rim;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.48, -s * 0.28);
-    ctx.lineTo(-s * 0.48, s * 0.28);
-    ctx.moveTo(-s * 0.12, -s * 0.34);
-    ctx.lineTo(-s * 0.12, s * 0.34);
+    ctx.arc(r * 0.96, 0, r * 0.34, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
-  }
 
-  // High-contrast carapace rim outline so every insect pops cleanly against the textured garbage floor
-  if (skin.rimColor) {
-    ctx.strokeStyle = skin.rimColor;
+    // Sharp curved spider fangs / pedipalps
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.max(2.0, r * 0.10);
+    ctx.beginPath();
+    ctx.moveTo(r * 1.18, -r * 0.18);
+    ctx.quadraticCurveTo(r * 1.48, -r * 0.26, r * 1.54, -r * 0.06);
+    ctx.moveTo(r * 1.18, r * 0.18);
+    ctx.quadraticCurveTo(r * 1.48, r * 0.26, r * 1.54, r * 0.06);
+    ctx.stroke();
+
+    // Cluster of glowing spider eyes
+    ctx.fillStyle = "#fef08a";
+    ctx.beginPath();
+    ctx.arc(r * 1.16, -r * 0.11, Math.max(1.6, r * 0.08), 0, Math.PI * 2);
+    ctx.arc(r * 1.16, r * 0.11, Math.max(1.6, r * 0.08), 0, Math.PI * 2);
+    ctx.arc(r * 1.08, -r * 0.22, Math.max(1.2, r * 0.055), 0, Math.PI * 2);
+    ctx.arc(r * 1.08, r * 0.22, Math.max(1.2, r * 0.055), 0, Math.PI * 2);
+    ctx.fill();
+  } else if (species === "ant") {
+    // Rounded ant head protruding in front
+    ctx.fillStyle = primary;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(r * 1.02, 0, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Ant eyes
+    ctx.fillStyle = "#f8fafc";
+    ctx.beginPath();
+    ctx.arc(r * 1.10, -r * 0.19, Math.max(1.5, r * 0.075), 0, Math.PI * 2);
+    ctx.arc(r * 1.10, r * 0.19, Math.max(1.5, r * 0.075), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sharp ant mandibles (pinzas)
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.max(2.2, r * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(r * 1.30, -r * 0.14);
+    ctx.lineTo(r * 1.62, -r * 0.05);
+    ctx.moveTo(r * 1.30, r * 0.14);
+    ctx.lineTo(r * 1.62, r * 0.05);
+    ctx.stroke();
+
+    // Elbowed ant antennae (antenas)
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.ellipse(-s * 0.08, 0, s * 0.86, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.moveTo(r * 1.24, -r * 0.18);
+    ctx.lineTo(r * 1.54, -r * (0.48 + antTwitch));
+    ctx.lineTo(r * 1.88, -r * (0.34 + antTwitch));
+    ctx.moveTo(r * 1.24, r * 0.18);
+    ctx.lineTo(r * 1.54, r * (0.48 - antTwitch));
+    ctx.lineTo(r * 1.88, r * (0.34 - antTwitch));
     ctx.stroke();
-  }
+  } else if (species === "earwig") {
+    // Protruding rear curved tail pincers (tenazas traseras)
+    ctx.strokeStyle = secondary;
+    ctx.lineWidth = Math.max(2.6, r * 0.13);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.94, -r * 0.20);
+    ctx.quadraticCurveTo(-r * 1.58, -r * 0.44, -r * 1.68, -r * 0.06);
+    ctx.moveTo(-r * 0.94, r * 0.20);
+    ctx.quadraticCurveTo(-r * 1.58, r * 0.44, -r * 1.68, r * 0.06);
+    ctx.stroke();
 
-  // Wet chitin specular highlight on every insect carapace
-  ctx.fillStyle = skin.sheen || "rgba(255, 240, 220, 0.24)";
-  ctx.beginPath();
-  ctx.ellipse(-s * 0.14, -s * 0.16, s * 0.38, s * 0.11, -0.15, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 3. Twitching antennae (for non-spiders)
-  if (species !== "spider") {
-    const antTwitch = Math.sin(legPhase * 1.4) * 0.20;
     ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.max(1.1, r * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.98, -r * 0.20);
+    ctx.quadraticCurveTo(-r * 1.56, -r * 0.40, -r * 1.64, -r * 0.07);
+    ctx.moveTo(-r * 0.98, r * 0.20);
+    ctx.quadraticCurveTo(-r * 1.56, r * 0.40, -r * 1.64, r * 0.07);
+    ctx.stroke();
+
+    // Front head + twitching antennae
+    ctx.fillStyle = primary;
+    ctx.strokeStyle = rim;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(s * 0.62, -s * 0.12);
-    ctx.quadraticCurveTo(s * 1.08, -s * (0.48 + antTwitch), s * 1.42, -s * (0.28 + antTwitch));
-    ctx.moveTo(s * 0.62, s * 0.12);
-    ctx.quadraticCurveTo(s * 1.08, s * (0.48 - antTwitch), s * 1.42, s * (0.28 - antTwitch));
+    ctx.ellipse(r * 0.96, 0, r * 0.30, r * 0.34, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(r * 1.18, -r * 0.14);
+    ctx.quadraticCurveTo(r * 1.56, -r * (0.48 + antTwitch), r * 1.86, -r * (0.28 + antTwitch));
+    ctx.moveTo(r * 1.18, r * 0.14);
+    ctx.quadraticCurveTo(r * 1.56, r * (0.48 - antTwitch), r * 1.86, r * (0.28 - antTwitch));
+    ctx.stroke();
+  } else {
+    // Cockroach: protruding pronotum head shield + long sweeping antennae + rear cerci
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.92, -r * 0.16);
+    ctx.lineTo(-r * 1.28, -r * 0.34);
+    ctx.moveTo(-r * 0.92, r * 0.16);
+    ctx.lineTo(-r * 1.28, r * 0.34);
+    ctx.stroke();
+
+    ctx.fillStyle = secondary;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(r * 0.94, 0, r * 0.32, r * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Long iconic cockroach antennae sweeping forward
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(r * 1.16, -r * 0.14);
+    ctx.quadraticCurveTo(r * 1.66, -r * (0.64 + antTwitch), r * 2.12, -r * (0.34 + antTwitch));
+    ctx.moveTo(r * 1.16, r * 0.14);
+    ctx.quadraticCurveTo(r * 1.66, r * (0.64 - antTwitch), r * 2.12, r * (0.34 - antTwitch));
     ctx.stroke();
   }
-
-  // 4. Leyenda royal crown crest on carapace
-  if (isLegend) {
-    ctx.fillStyle = "#fde047";
-    ctx.beginPath();
-    ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.restore();
 }
 
 function computeEffectiveSize(baseSize, points) {
