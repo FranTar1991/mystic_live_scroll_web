@@ -8,7 +8,7 @@
  * - Top 10 Insect Collection Exhibition at the end of each 3-minute round
  */
 
-import { formatPoints } from "./domain.js?v=38";
+import { formatPoints } from "./domain.js?v=39";
 
 const WORLD_W = 680;
 const WORLD_H = 1020;
@@ -107,9 +107,10 @@ export class InsectSurvivalGame {
     /** @type {Array<object>} */
     this.damagePops = [];
 
-    // Cached CORS-free avatar Images by userKey
-    /** @type {Map<string, HTMLImageElement|null>} */
+    // Pre-baked 64x64 circular avatar sprites by userKey (zero ctx.clip() per frame!)
+    /** @type {Map<string, HTMLCanvasElement|null>} */
     this.avatarCache = new Map();
+    this.vignetteGradient = null;
 
     // Top 10 Insect Collection Exhibition state
     this.exhibitionEntries = null;
@@ -132,14 +133,17 @@ export class InsectSurvivalGame {
     this.focusedUserKey = null;
     this.focusUntilMs = 0;
 
-    // Pre-baked organic floor tile (fallback) + 4 randomized realistic insect worlds
+    // Pre-baked organic floor tile (fallback) + 4 pre-baked 680x1020 world canvases
     this.floorPatternCanvas = this._createOrganicFloorTile();
     this.currentWorldIndex = Math.floor(Math.random() * WORLD_BACKGROUNDS.length);
     this.worldImages = WORLD_BACKGROUNDS.map((src) => {
+      const entry = { bakedCanvas: null, loaded: false };
       const img = new Image();
-      const entry = { img, loaded: false };
       img.onload = () => {
-        if (img.naturalWidth > 0) entry.loaded = true;
+        if (img.naturalWidth > 0) {
+          entry.bakedCanvas = bakeWorldBackgroundCanvas(img, WORLD_W, WORLD_H);
+          entry.loaded = true;
+        }
       };
       img.src = src;
       return entry;
@@ -158,6 +162,16 @@ export class InsectSurvivalGame {
       nextIdx = (nextIdx + 1 + Math.floor(Math.random() * (WORLD_BACKGROUNDS.length - 1))) % WORLD_BACKGROUNDS.length;
     }
     this.currentWorldIndex = nextIdx;
+  }
+
+  hasActiveMotion() {
+    return Boolean(
+      this.exhibitionEntries ||
+      this.insects.size > 0 ||
+      this.splatters.length > 0 ||
+      this.debris.length > 0 ||
+      this.damagePops.length > 0
+    );
   }
 
   /* =========================================================
@@ -219,6 +233,18 @@ export class InsectSurvivalGame {
     this.width = rect.width;
     this.height = rect.height;
 
+    // Cache ambient vignette gradient on resize (zero per-frame gradient allocation)
+    this.vignetteGradient = this.ctx.createRadialGradient(
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.min(this.width, this.height) * 0.28,
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.max(this.width, this.height) * 0.72
+    );
+    this.vignetteGradient.addColorStop(0, "rgba(0, 0, 0, 0)");
+    this.vignetteGradient.addColorStop(1, "rgba(0, 0, 0, 0.38)");
+
     // Fit-all zoom shows the entire arena so every player is visible immediately
     this.fitZoom = Math.min(this.width / WORLD_W, this.height / WORLD_H);
     this.minZoom = Math.min(0.55, this.fitZoom);
@@ -244,6 +270,14 @@ export class InsectSurvivalGame {
       const entry = this.domain.participants.get(key);
       if (!entry || entry.eliminated || entry.totalPoints <= 0) {
         this.insects.delete(key);
+      }
+    }
+    // Keep baked avatar cache bounded across multi-hour LIVE sessions
+    if (this.avatarCache.size > 160) {
+      for (const key of Array.from(this.avatarCache.keys())) {
+        if (!this.domain.participants.has(key)) {
+          this.avatarCache.delete(key);
+        }
       }
     }
   }
@@ -322,7 +356,10 @@ export class InsectSurvivalGame {
       knockVx: 0,
       knockVy: 0,
       spawnedAtMs: performance.now(),
-      eatCooldownUntilMs: 0
+      eatCooldownUntilMs: 0,
+      cachedPts: -1,
+      cachedPtsLabel: "",
+      cachedPtsPillW: 22
     });
   }
 
@@ -727,11 +764,14 @@ export class InsectSurvivalGame {
       insect.legPhase += (moveSpeed * 0.16 + 2.0) * dt;
     }
 
+    // Single shared list for predation + collision avoidance (avoids duplicate allocations per frame)
+    const activeList = Array.from(this.insects.values());
+
     // Predation pass: Big insects eat smaller insects before physical separation
-    this._processPredation(now);
+    this._processPredation(now, activeList);
 
     // Physical collision & natural insect avoidance so bugs NEVER walk on top of each other
-    this._resolveInsectCollisions();
+    this._resolveInsectCollisions(activeList);
 
     // Keep camera locked smoothly onto a tapped user's insect while focus highlight is active
     if (this.focusedUserKey && now < this.focusUntilMs) {
@@ -848,26 +888,9 @@ export class InsectSurvivalGame {
     ctx.translate(-this.camX, -this.camY);
 
     const activeWorld = this.worldImages[this.currentWorldIndex];
-    if (activeWorld && activeWorld.loaded) {
-      // Draw the active world photo with aspect-ratio-safe cover crop across the 1200x1800 world
-      const img = activeWorld.img;
-      const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
-      const worldRatio = WORLD_W / WORLD_H;
-      let sx = 0;
-      let sy = 0;
-      let sw = img.naturalWidth;
-      let sh = img.naturalHeight;
-      if (imgRatio > worldRatio) {
-        sw = img.naturalHeight * worldRatio;
-        sx = (img.naturalWidth - sw) * 0.5;
-      } else {
-        sh = img.naturalWidth / worldRatio;
-        sy = (img.naturalHeight - sh) * 0.5;
-      }
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, WORLD_W, WORLD_H);
-      // Slight subtle darkening pass so bright neon/obsidian insects pop with sharp contrast!
-      ctx.fillStyle = "rgba(8, 10, 16, 0.24)";
-      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    if (activeWorld && activeWorld.loaded && activeWorld.bakedCanvas) {
+      // Single pre-baked 680x1020 canvas blit (zero per-frame JPEG rescaling or darkening fill!)
+      ctx.drawImage(activeWorld.bakedCanvas, 0, 0);
     } else {
       const tile = this.floorPatternCanvas;
       const tw = tile.width;
@@ -966,12 +989,11 @@ export class InsectSurvivalGame {
 
     ctx.restore();
 
-    // 3. Soft realistic ambient floor vignette (makes the environment feel grounded & organic)
-    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
-    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
-    vig.addColorStop(1, "rgba(0, 0, 0, 0.38)");
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, w, h);
+    // 3. Cached realistic ambient floor vignette (zero per-frame gradient allocation)
+    if (this.vignetteGradient) {
+      ctx.fillStyle = this.vignetteGradient;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // 4. Compact corner radar minimap (shows insects outside viewport + current camera box)
     this._drawRadarMinimap(ctx, w, h);
@@ -991,9 +1013,8 @@ export class InsectSurvivalGame {
     }
   }
 
-  _processPredation(now) {
-    const list = Array.from(this.insects.values());
-    if (list.length < 2) return;
+  _processPredation(now, list) {
+    if (!list || list.length < 2) return;
 
     let rankingChanged = false;
     for (let i = 0; i < list.length; i++) {
@@ -1063,23 +1084,30 @@ export class InsectSurvivalGame {
    * Keeps all living insects physically separated so they never overlap or stack on top of each other,
    * and gently deflects their crawl direction around bumps like real insects.
    */
-  _resolveInsectCollisions() {
-    const list = Array.from(this.insects.values());
+  _resolveInsectCollisions(list) {
+    if (!list || list.length < 2) return;
     const n = list.length;
-    if (n < 2) return;
 
     const sizes = new Array(n);
+    const alive = new Array(n);
     for (let i = 0; i < n; i++) {
-      const entry = this.domain.participants.get(list[i].userKey);
-      sizes[i] = computeEffectiveSize(list[i].baseSize, entry ? entry.totalPoints : 1);
+      const ins = list[i];
+      const isAlive = this.insects.has(ins.userKey);
+      alive[i] = isAlive;
+      if (isAlive) {
+        const entry = this.domain.participants.get(ins.userKey);
+        sizes[i] = computeEffectiveSize(ins.baseSize, entry ? entry.totalPoints : 1);
+      }
     }
 
     const edgePad = 36;
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < n; i++) {
+        if (!alive[i]) continue;
         const a = list[i];
         const sizeA = sizes[i];
         for (let j = i + 1; j < n; j++) {
+          if (!alive[j]) continue;
           const b = list[j];
           const sizeB = sizes[j];
           const minDist = (sizeA + sizeB) * 1.15;
@@ -1149,25 +1177,19 @@ export class InsectSurvivalGame {
     drawInsectAppendages(ctx, insect.species, bodyR, skin, insect.legPhase, insect.hitFlash);
     ctx.restore();
 
-    // 2. Upright Profile Picture AS the Insect Body (always recognizable!)
+    // 2. Upright Pre-Baked Profile Picture AS the Insect Body (ZERO ctx.clip() per frame!)
     const wobble = Math.sin(insect.legPhase * 0.5) * 0.04;
     ctx.save();
     ctx.rotate(wobble);
 
-    ctx.beginPath();
-    ctx.arc(0, 0, bodyR, 0, Math.PI * 2);
-    ctx.fillStyle = "#111827";
-    ctx.fill();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(0, 0, bodyR - 1.8, 0, Math.PI * 2);
-    ctx.clip();
-    if (avatarImg && avatarImg.naturalWidth > 0) {
-      ctx.drawImage(avatarImg, -(bodyR - 1.8), -(bodyR - 1.8), (bodyR - 1.8) * 2, (bodyR - 1.8) * 2);
+    if (avatarImg) {
+      const rInner = bodyR - 1.4;
+      ctx.drawImage(avatarImg, -rInner, -rInner, rInner * 2, rInner * 2);
     } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, bodyR - 1.4, 0, Math.PI * 2);
       ctx.fillStyle = skin.bodyPrimary;
-      ctx.fillRect(-bodyR, -bodyR, bodyR * 2, bodyR * 2);
+      ctx.fill();
       ctx.fillStyle = "#ffffff";
       ctx.font = `900 ${Math.round(bodyR * 0.95)}px Outfit, sans-serif`;
       ctx.textAlign = "center";
@@ -1177,16 +1199,11 @@ export class InsectSurvivalGame {
 
     // Hit flash tint over body when smacked
     if (insect.hitFlash > 0.1) {
+      ctx.beginPath();
+      ctx.arc(0, 0, bodyR - 1.4, 0, Math.PI * 2);
       ctx.fillStyle = `rgba(239, 68, 68, ${(insect.hitFlash * 0.48).toFixed(2)})`;
-      ctx.fillRect(-bodyR, -bodyR, bodyR * 2, bodyR * 2);
+      ctx.fill();
     }
-
-    // Subtle glossy chitin carapace sheen on top-left of profile picture
-    ctx.fillStyle = "rgba(255, 255, 255, 0.20)";
-    ctx.beginPath();
-    ctx.ellipse(-bodyR * 0.24, -bodyR * 0.34, bodyR * 0.42, bodyR * 0.16, -0.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
 
     // Crisp outer dark rim + tier-colored carapace ring around the profile picture body
     ctx.beginPath();
@@ -1210,10 +1227,14 @@ export class InsectSurvivalGame {
     }
     ctx.restore();
 
-    // 3. Compact live points (= health!) pill tucked cleanly below the body
-    const ptsLabel = `${formatPoints(entry.totalPoints)}`;
-    ctx.font = "900 9px Outfit, sans-serif";
-    const pw = Math.max(20, ctx.measureText(ptsLabel).width + 8);
+    // 3. Compact live points (= health!) pill tucked cleanly below the body (cached width, zero measureText/frame)
+    if (insect.cachedPts !== entry.totalPoints) {
+      insect.cachedPts = entry.totalPoints;
+      insect.cachedPtsLabel = `${formatPoints(entry.totalPoints)}`;
+      insect.cachedPtsPillW = Math.max(20, Math.ceil(insect.cachedPtsLabel.length * 6.2 + 8));
+    }
+    const ptsLabel = insect.cachedPtsLabel;
+    const pw = insect.cachedPtsPillW;
     const py = bodyR + 2;
     ctx.fillStyle = "rgba(5, 7, 18, 0.90)";
     roundRectPath(ctx, -pw * 0.5, py, pw, 12, 999);
@@ -1221,6 +1242,7 @@ export class InsectSurvivalGame {
     ctx.strokeStyle = skin.ringColor;
     ctx.lineWidth = 0.9;
     ctx.stroke();
+    ctx.font = "900 9px Outfit, sans-serif";
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -1456,29 +1478,22 @@ export class InsectSurvivalGame {
   }
 
   _drawCircularAvatar(ctx, cx, cy, r, item, skin, ringColor) {
-    const avImg = this.avatarCache.get(item.key);
+    const baked = this.avatarCache.get(item.key);
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = "#111827";
-    ctx.fill();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
-    ctx.clip();
-    if (avImg && avImg.naturalWidth > 0) {
-      ctx.drawImage(avImg, cx - (r - 1.5), cy - (r - 1.5), (r - 1.5) * 2, (r - 1.5) * 2);
+    if (baked) {
+      const rInner = r - 1.5;
+      ctx.drawImage(baked, cx - rInner, cy - rInner, rInner * 2, rInner * 2);
     } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
       ctx.fillStyle = skin.bodyPrimary;
-      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.fill();
       ctx.fillStyle = "#ffffff";
       ctx.font = `800 ${Math.round(r * 0.9)}px Outfit, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText((item.username || "?").slice(0, 1).toUpperCase(), cx, cy + 0.5);
     }
-    ctx.restore();
 
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -1514,7 +1529,8 @@ export class InsectSurvivalGame {
       img.referrerPolicy = "no-referrer";
       img.onload = () => {
         if (img.naturalWidth > 0) {
-          this.avatarCache.set(key, img);
+          // Pre-bake into a tiny 64x64 circular sprite once (eliminates per-frame ctx.clip() & high-res downscaling!)
+          this.avatarCache.set(key, bakeCircularAvatarSprite(img, 64));
         } else {
           tryIdx(idx + 1);
         }
@@ -1594,12 +1610,13 @@ function drawInsectAppendages(ctx, species, r, skin, legPhase, hitFlash) {
   const accent = hitFlash > 0.25 ? "#fecaca" : skin.accent;
   const rim = skin.rimColor || "rgba(255, 255, 255, 0.55)";
 
-  // 1. Protruding 2-segment jointed legs (patas) with dark outline + chitin highlight
+  // 1. Batched 2-segment jointed legs (patas): 2 stroke() calls total instead of 12-16!
   const legPairs = species === "spider" ? 4 : 3;
   const legWidth = Math.max(2.0, r * 0.115);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  ctx.beginPath();
   for (let i = 0; i < legPairs; i++) {
     const t = (i / (legPairs - 1)) - 0.5; // -0.5 .. 0.5 along body
     const baseX = -t * r * 0.92;
@@ -1609,31 +1626,23 @@ function drawInsectAppendages(ctx, species, r, skin, legPhase, hitFlash) {
     const footY = species === "spider" ? r * 1.76 : r * 1.50;
     const sweepBack = -t * r * 0.65;
 
-    for (const side of [-1, 1]) {
-      const kX = baseX + sweepBack * 0.45 + wiggle * 0.45 * alt * side;
-      const kY = side * kneeY;
-      const fX = baseX + sweepBack + wiggle * alt * side;
-      const fY = side * footY;
+    // Left leg
+    ctx.moveTo(baseX, -r * 0.68);
+    ctx.lineTo(baseX + sweepBack * 0.45 - wiggle * 0.45 * alt, -kneeY);
+    ctx.lineTo(baseX + sweepBack - wiggle * alt, -footY);
 
-      // Subtle bright rim outline so dark legs pop cleanly against dark soil/garbage
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
-      ctx.lineWidth = legWidth + 1.4;
-      ctx.beginPath();
-      ctx.moveTo(baseX, side * r * 0.68);
-      ctx.lineTo(kX, kY);
-      ctx.lineTo(fX, fY);
-      ctx.stroke();
-
-      // Solid chitin leg
-      ctx.strokeStyle = legColor;
-      ctx.lineWidth = legWidth;
-      ctx.beginPath();
-      ctx.moveTo(baseX, side * r * 0.68);
-      ctx.lineTo(kX, kY);
-      ctx.lineTo(fX, fY);
-      ctx.stroke();
-    }
+    // Right leg
+    ctx.moveTo(baseX, r * 0.68);
+    ctx.lineTo(baseX + sweepBack * 0.45 + wiggle * 0.45 * alt, kneeY);
+    ctx.lineTo(baseX + sweepBack + wiggle * alt, footY);
   }
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+  ctx.lineWidth = legWidth + 1.4;
+  ctx.stroke();
+
+  ctx.strokeStyle = legColor;
+  ctx.lineWidth = legWidth;
+  ctx.stroke();
 
   const antTwitch = Math.sin(legPhase * 1.4) * 0.18;
 
@@ -1806,6 +1815,52 @@ function drawInsectAppendages(ctx, species, r, skin, legPhase, hitFlash) {
     ctx.quadraticCurveTo(r * 1.66, r * (0.64 - antTwitch), r * 2.12, r * (0.34 - antTwitch));
     ctx.stroke();
   }
+}
+
+function bakeCircularAvatarSprite(img, size = 64) {
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  const r = size * 0.5;
+
+  ctx.beginPath();
+  ctx.arc(r, r, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.drawImage(img, 0, 0, size, size);
+
+  // Bake subtle glossy chitin carapace sheen directly into the sprite once
+  ctx.fillStyle = "rgba(255, 255, 255, 0.20)";
+  ctx.beginPath();
+  ctx.ellipse(r * 0.76, r * 0.66, r * 0.42, r * 0.16, -0.45, 0, Math.PI * 2);
+  ctx.fill();
+  return c;
+}
+
+function bakeWorldBackgroundCanvas(img, worldW, worldH) {
+  const c = document.createElement("canvas");
+  c.width = worldW;
+  c.height = worldH;
+  const ctx = c.getContext("2d");
+
+  const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const worldRatio = worldW / worldH;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.naturalWidth;
+  let sh = img.naturalHeight;
+  if (imgRatio > worldRatio) {
+    sw = img.naturalHeight * worldRatio;
+    sx = (img.naturalWidth - sw) * 0.5;
+  } else {
+    sh = img.naturalWidth / worldRatio;
+    sy = (img.naturalHeight - sh) * 0.5;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, worldW, worldH);
+  // Bake subtle darkening contrast pass once
+  ctx.fillStyle = "rgba(8, 10, 16, 0.24)";
+  ctx.fillRect(0, 0, worldW, worldH);
+  return c;
 }
 
 function computeEffectiveSize(baseSize, points) {
